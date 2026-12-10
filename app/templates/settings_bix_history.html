@@ -88,15 +88,16 @@
 
 <div class="card">
   <div class="card-head"><h2>Run now</h2></div>
+  {% if extract_job.running %}
+  <div class="flash" style="margin-bottom:12px">
+    Bix extract is running (started {{ extract_job.started_at }}). Refresh this page in a few minutes.
+  </div>
+  {% elif extract_job.ok == false and extract_job.message %}
+  <div class="flash flash-err" style="margin-bottom:12px">{{ extract_job.message }}</div>
+  {% endif %}
   <p class="subtle" style="margin-bottom:12px">
-    {% if cookies_exists %}
-      Saved session cookies found — server extract can also run.
-    {% else %}
-      For automated extract, run once:
-      <span class="mono">python bix42_export/auto_extract.py --login</span>
-      (or add BIX_MOBILE + BIX_PASSWORD to <span class="mono">.env</span>).
-      Manual F12 fallback is below if needed.
-    {% endif %}
+    Logs in to Bix automatically and copies history. No file download.
+    Takes a few minutes.
   </p>
   <div class="inline-form" style="gap:10px; flex-wrap:wrap">
     <form method="post" action="/settings/bix-history/run-now">
@@ -104,7 +105,7 @@
     </form>
     <form method="post" action="/settings/bix-history/run-now">
       <input type="hidden" name="extract" value="1">
-      <button class="btn btn-primary" type="submit">Extract from Bix + import</button>
+      <button class="btn btn-primary" type="submit"{% if extract_job.running %} disabled{% endif %}>Extract from Bix + import</button>
     </form>
   </div>
   <details class="subtle" style="margin-top:14px">
@@ -142,6 +143,121 @@
     <button class="btn" type="submit">Upload and import</button>
   </form>
 </div>
+
+{% if missing %}
+<div class="card">
+  <div class="card-head">
+    <h2>Bix collection not on this app</h2>
+    <span class="subtle">{{ missing.pay_customers }} customer(s) · from {{ missing.since }} · bills not changed</span>
+  </div>
+  <p class="subtle" style="margin-bottom:12px">
+    Same amount already collected here (within 2 days) is hidden
+    ({{ missing.skipped_payments }}).
+    <strong>Due same</strong> means Bix due and this app due already match — those
+    collections are not added (that would change due). Billing history is not updated.
+  </p>
+  <div class="stats" style="margin-bottom:12px">
+    <div class="stat {% if missing.due_gap_customers %}warn{% endif %}">
+      <div class="label">Due not matching</div>
+      <div class="value">{{ missing.due_gap_customers|length }}</div>
+      <div class="hint">₹{{ missing.gap_pay_paise|rupees }} Bix collection missing here</div>
+    </div>
+    <div class="stat {% if missing.due_ok_customers %}good{% endif %}">
+      <div class="label">Due already same</div>
+      <div class="value">{{ missing.due_ok_customers|length }}</div>
+      <div class="hint">shown only — not added</div>
+    </div>
+  </div>
+  {% if missing.due_gap_customers %}
+  <form method="post" action="/settings/bix-history/apply-missing" style="margin-bottom:12px"
+        onsubmit="return confirm('Add missing Bix collections for {{ missing.due_gap_customers|length }} customer(s) whose due does not already match? Billing is not updated. Customers whose due already matches will be skipped.')">
+    <button class="btn btn-primary" type="submit">Add missing collections (due not matching)</button>
+  </form>
+  {% endif %}
+  {% if missing.customers %}
+  <div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Customer</th>
+        <th>Bix collection not here</th>
+        <th class="num">Bix due</th>
+        <th class="num">This app due</th>
+        <th>Due</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for c in missing.customers %}
+      <tr>
+        <td>
+          <a href="/customers/{{ c.customer_id }}">{{ c.name }}</a>
+          {% if c.code %}<div class="subtle">{{ c.code }}</div>{% endif %}
+        </td>
+        <td>
+          {% for p in c.payments %}
+            {{ (p.occurred_at or "")[:10] }} · ₹{{ p.amount_paise|rupees }}{% if not loop.last %}<br>{% endif %}
+          {% endfor %}
+        </td>
+        <td class="num">₹{{ c.bix_due_paise|rupees }}</td>
+        <td class="num">₹{{ c.platform_due_paise|rupees }}</td>
+        <td>
+          {% if c.due_match %}<span class="badge badge-ok">same</span>
+          {% else %}<span class="badge badge-warn">different</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty">No missing Bix collections for this period.</div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if last_new %}
+<div class="card">
+  <div class="card-head">
+    <h2>Last import — new Bix history</h2>
+    <span class="subtle">
+      {{ last_new|length }} customer(s) · Bix archive only, not platform collections
+      · <a href="/settings/bix-history/last-import.csv">Download CSV</a>
+    </span>
+  </div>
+  <div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Customer</th><th>Phone</th>
+        <th class="num">New rows</th><th class="num">Payments</th>
+        <th class="num">Bills</th><th class="num">Bix paid</th><th>When</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for c in last_new %}
+      <tr>
+        <td>
+          {% if c.platform_customer_id %}
+            <a href="/customers/{{ c.platform_customer_id }}#bix-history">{{ c.platform_name or c.bix_name }}</a>
+            {% if c.code %}<div class="subtle">{{ c.code }}</div>{% endif %}
+          {% else %}
+            {{ c.bix_name }}
+            <div class="subtle">not on this platform</div>
+          {% endif %}
+        </td>
+        <td class="mono">{{ c.phone or "—" }}</td>
+        <td class="num">{{ c.new_rows }}</td>
+        <td class="num">{{ c.new_payments }}</td>
+        <td class="num">{{ c.new_bills }}</td>
+        <td class="num">₹{{ (c.paid_paise or 0)|rupees }}</td>
+        <td class="subtle">{{ (c.first_at or "")[:10] }} → {{ (c.last_at or "")[:10] }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
 
 {% if unmatched %}
 <div class="card">

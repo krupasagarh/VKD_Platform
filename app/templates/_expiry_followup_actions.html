@@ -4,15 +4,20 @@
 {% macro expiry_followup_actions(item, name, phone, provider, providers_csv, can, next_url, when="tonight") %}
 {% set prov = provider or ((providers_csv or "").split(",")[0]|trim if providers_csv else "") %}
 {% set is_tonight = when == 'tonight' %}
-{% set wa_expired = whatsapp_expired_url(name, phone, prov, providers_csv) %}
-{% set wa_tonight = whatsapp_expiring_tonight_url(name, phone, prov, providers_csv) %}
+{% set exp = item.effective_expiry or item.expiry_date or none %}
+{% set wa_expired = whatsapp_expired_url(name, phone, prov, providers_csv, exp) %}
+{% set wa_tonight = whatsapp_expiring_tonight_url(name, phone, prov, providers_csv, exp) %}
 {% set wa_paid = payment_received_whatsapp_url(name, phone, prov, providers_csv) %}
-<div class="v2-card-foot-actions v2-expiry-actions v2-customer-actions">
+{% set due = item.package_price_paise or item.outstanding_paise or item.amount_paise or 0 %}
+{% set cid = item.customer_id %}
+<div class="v2-action-bar">
+  <span class="v2-action v2-action-amt{% if due > 0 %} is-due{% endif %}">₹{{ due|rupees }}</span>
+  <a class="v2-action v2-action-icon" href="/customers/{{ cid }}" title="Customer details" aria-label="Customer details">i</a>
   {% if can('payments') %}
-  <a class="v2-cta v2-cta-compact v2-cta-collect" href="/customers/{{ item.customer_id }}?connection_id={{ item.id }}#collect" title="Collect payment and renew">Collect</a>
+  <a class="v2-action v2-action-collect" href="/customers/{{ cid }}?connection_id={{ item.id }}#collect" title="Collect payment and renew">Collect</a>
   {% endif %}
   {% if can('portal_actions') %}
-  {{ later_menu(item.id, next_url) }}
+  {{ later_menu(item.id, "/customers/" ~ cid, btn_class="v2-action v2-action-later") }}
   {% endif %}
   {% if can('customer_whatsapp') and (wa_expired or wa_tonight or wa_paid) %}
   <details class="wa-menu wa-menu-compact wa-menu-icon">
@@ -22,7 +27,7 @@
       {% if is_tonight and wa_tonight %}
       {{ wa_send_now_item(item.customer_id, "tonight", "Expiring tonight", item.id) }}
       {% elif not is_tonight and wa_expired %}
-      {{ wa_send_now_item(item.customer_id, "expired", "Expired reminder", item.id) }}
+      {{ wa_send_now_item(item.customer_id, "expired", "Renewal reminder", item.id) }}
       {% endif %}
       {% if wa_paid %}
       {{ wa_send_now_item(item.customer_id, "payment", "Payment received", item.id) }}
@@ -35,7 +40,7 @@
       </a>
       {% elif not is_tonight and wa_expired %}
       <a class="wa-menu-item" href="{{ wa_expired }}" target="_blank" rel="noopener">
-        <span class="wa-menu-item-label">Expired renewal reminder</span>
+        <span class="wa-menu-item-label">Renewal reminder</span>
       </a>
       {% endif %}
       {% if wa_paid %}

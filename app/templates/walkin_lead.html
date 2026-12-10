@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% set active = "estimates" %}
+{% block title %}{{ tracker_label }} · {{ lead.name }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a href="/estimates">← New customer estimates</a>
+    <h1>{{ lead.name }}</h1>
+    <div class="subtle">
+      {{ tracker_label }}
+      · {{ versions|length }} estimate{% if versions|length != 1 %}s{% endif %}
+      · {{ service_label }}
+      {% if lead.phone %} · <a href="tel:{{ lead.phone }}">{{ lead.phone }}</a>{% endif %}
+    </div>
+    {% if lead.address %}<div class="subtle">{{ lead.address }}</div>{% endif %}
+  </div>
+  <div class="spacer"></div>
+  {% if versions %}
+  <a class="btn" href="/estimates/{{ lead.id }}/v/{{ versions[0].version }}/print">Open latest</a>
+  <a class="btn btn-primary" href="/estimates/{{ lead.id }}/revise">Revise</a>
+  {% endif %}
+</div>
+
+<div class="card">
+  {% if versions %}
+  <table>
+    <thead>
+      <tr>
+        <th>Revision</th>
+        <th>Date</th>
+        <th>Plan</th>
+        <th>Extras</th>
+        <th>Total</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in versions %}
+      <tr>
+        <td><a href="/estimates/{{ lead.id }}/v/{{ row.version }}/print">{{ row.tracker_label }}</a></td>
+        <td>{{ row.created_at|nice_datetime }}</td>
+        <td>{{ row.plan_description }} · {{ row.plan_amount }}</td>
+        <td>{% if row.extras_label %}{{ row.extras_label }}{% else %}—{% endif %}</td>
+        <td><strong>{{ row.total_amount }}</strong></td>
+        <td>
+          <a href="/estimates/{{ lead.id }}/v/{{ row.version }}/print">Open</a>
+          · <a href="/estimates/{{ lead.id }}/v/{{ row.version }}/pdf">PDF</a>
+          · <a href="/estimates/{{ lead.id }}/revise?v={{ row.version }}">Start from this</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="subtle" style="margin:0">No estimates on this follow-up yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

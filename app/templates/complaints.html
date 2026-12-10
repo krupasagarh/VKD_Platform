@@ -22,6 +22,17 @@
   <a href="/complaints?status=fixed" class="{% if status == 'fixed' %}on{% endif %}">Fixed</a>
 </div>
 
+{% for s in suspects %}
+<div class="hwn-suspect">
+  <div>
+    <strong>Possible Hathway fault at {{ s.label }}</strong>
+    <div class="subtle">{{ s.complaints }} customers after this node complained since {{ s.first_at|nice_datetime }}.
+      Fix it once at the node instead of house by house.</div>
+  </div>
+  <a class="btn btn-small" href="/hathway-network?node={{ s.node_id }}#node-panel">Open node</a>
+</div>
+{% endfor %}
+
 <form class="filters filters-bar" method="get" action="/complaints">
   <div class="field">
     <label>Status</label>
@@ -29,6 +40,20 @@
       <option value="">Any</option>
       {% for s in statuses %}
         <option value="{{ s }}" {% if status == s %}selected{% endif %}>{{ s.replace('_', ' ') }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label>Problem</label>
+    <select name="type">
+      <option value="">Any</option>
+      {% for g, types in complaint_types.items() %}
+      <option value="{{ g }}" {% if category == g %}selected{% endif %}>All {{ complaint_group_labels[g] }}</option>
+      <optgroup label="{{ complaint_group_labels[g] }}">
+        {% for code, label in types %}
+        <option value="{{ code }}" {% if category == code %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </optgroup>
       {% endfor %}
     </select>
   </div>
@@ -75,81 +100,248 @@
         <strong>{{ c.title }}</strong> — {{ c.customer_name }}
         · fixed by {{ c.resolved_by or "—" }}
         <span class="subtle">{{ c.resolved_at }}</span>
+        {% if c.rating %}<span class="stars" title="Customer rating">{{ '★' * c.rating }}</span>{% endif %}
       </li>
     {% endfor %}
   </ul>
 </div>
 {% endif %}
 
+{% if ratings and not status %}
+<div class="card">
+  <div class="card-head"><h2>Customer ratings <span class="subtle">· last {{ ratings.days }} days</span></h2></div>
+  <p class="subtle" style="margin-top:0">
+    {{ ratings.rated }} of {{ ratings.fixed }} fixed complaints rated. Customers rate from the link in the “fixed” WhatsApp.
+  </p>
+  {% if ratings.agents %}
+  <table class="table-compact">
+    <thead><tr><th>Technician</th><th>Rated</th><th>Average</th><th>1–2 stars</th></tr></thead>
+    <tbody>
+      {% for a in ratings.agents %}
+      <tr>
+        <td>{{ a.who }}</td>
+        <td>{{ a.rated }} <span class="subtle">of {{ a.fixed }}</span></td>
+        <td><span class="stars">★</span> {{ '%.1f'|format(a.avg_rating) }}</td>
+        <td>{% if a.low %}<span class="hwn-bad">{{ a.low }}</span>{% else %}0{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if ratings.low %}
+  <h3 style="margin:14px 0 6px">Call these customers back</h3>
+  <ul style="margin:0; padding-left:18px">
+    {% for r in ratings.low %}
+    <li>
+      <span class="stars">{{ '★' * r.rating }}</span>
+      <a href="/customers/{{ r.customer_id }}">{{ r.customer_name }}</a>
+      {% if r.customer_phone %}<a class="mono subtle" href="tel:{{ r.customer_phone }}">{{ r.customer_phone }}</a>{% endif %}
+      — {{ r.title }}, fixed by {{ r.resolved_by or '—' }}
+      {% if r.rating_comment %}<div class="subtle">“{{ r.rating_comment }}”</div>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if rows %}
-<div style="margin-bottom:12px">{{ table_tools(export_href, rows|length) }}</div>
+<div class="cmp-list-tools">{{ table_tools(export_href, rows|length) }}</div>
+<div class="cmp-list">
   {% for c in rows %}
-  <div class="card">
-    <div class="card-head">
-      <h2>#{{ c.id }} {{ c.title }}</h2>
-      {% if c.status == 'fixed' %}<span class="badge badge-ok">fixed</span>
-      {% elif c.status == 'in_progress' %}<span class="badge badge-warn">with agent</span>
-      {% else %}<span class="badge">open</span>{% endif %}
-    </div>
-    <p>
-      <a href="/customers/{{ c.customer_id }}">{{ c.customer_name }}</a>
-      {% if c.customer_code %}<span class="badge">{{ c.customer_code }}</span>{% endif %}
-      {% if c.customer_phone %}<span class="mono subtle">{{ c.customer_phone }}</span>{% endif %}
-    </p>
-    {% if c.details %}<p>{{ c.details }}</p>{% endif %}
-    <div class="subtle">
-      Logged by {{ c.created_by or "—" }} · {{ c.created_at }}
-      {% if c.assigned_to or c.agent_name %} · assigned to {{ c.agent_name or c.assigned_to }}{% endif %}
-    </div>
-    {% if c.last_note %}
-      <p><strong>Last follow-up:</strong> {{ c.last_note }}</p>
-    {% endif %}
-    {% if c.status == 'fixed' %}
-      <p class="subtle">Fixed by {{ c.resolved_by }} on {{ c.resolved_at }}
-        {% if c.resolution %} — {{ c.resolution }}{% endif %}</p>
-    {% else %}
-      <form method="post" action="/complaints/{{ c.id }}/assign" class="filters" style="margin-top:12px">
-        <div class="field">
-          <label>Assign to</label>
-          <select name="assigned_agent_id">
-            <option value="">— unassigned —</option>
-            {% for a in agents %}
-              <option value="{{ a.id }}" {% if c.assigned_agent_id == a.id %}selected{% endif %}>{{ a.name }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <button class="btn" type="submit">Save assignment</button>
-      </form>
-      <div class="complaint-wa-block">
-        <div class="complaint-wa-head">
-          <div class="complaint-wa-copy">
-            <div class="complaint-wa-title">WhatsApp alert</div>
-            <p class="complaint-wa-note">Notify technician group, assigned agent, and customer — opens WhatsApp on your phone.</p>
-          </div>
-          {{ complaint_whatsapp_menu(c.id, c.assigned_agent_id) }}
-        </div>
+  {% set cgroup = (c.category or '').split('_')[0] %}
+  {% set lc = line_checks.get(c.id) %}
+  <details class="cmp-card" id="complaint-{{ c.id }}">
+    <summary class="cmp-summary">
+      <div class="cmp-summary-top">
+        <span class="cmp-id">#{{ c.id }}</span>
+        {% if c.status == 'fixed' %}<span class="badge badge-ok">Fixed</span>
+        {% elif c.status == 'in_progress' %}<span class="badge badge-warn">With agent</span>
+        {% else %}<span class="badge">Open</span>{% endif %}
+        {% if cgroup in complaint_group_labels %}
+        <span class="badge complaint-type is-{{ cgroup }}">{{ complaint_group_labels[cgroup] }}</span>
+        {% endif %}
+        <span class="cmp-chevron" aria-hidden="true"></span>
       </div>
-      <form method="post" action="/complaints/{{ c.id }}/note" style="margin-top:8px">
-        <div class="field">
-          <label>Follow-up note</label>
-          <input type="text" name="last_note" required placeholder="Visited, asked to reboot the STB…">
+      <div class="cmp-title">{{ c.title }}</div>
+      <div class="cmp-who">
+        {% if c.tagged_count and c.tagged_count > 1 %}
+        <span>{{ c.tagged_count }} customers</span>
+        {% for t in c.tagged_customers %}
+        <a href="/customers/{{ t.id }}" onclick="event.stopPropagation()">{{ t.name }}</a>{% if not loop.last %},{% endif %}
+        {% endfor %}
+        {% else %}
+        <a href="/customers/{{ c.customer_id }}" onclick="event.stopPropagation()">{{ c.customer_name }}</a>
+        {% if c.customer_phone %}
+        <a class="cmp-phone" href="tel:{{ c.customer_phone }}" onclick="event.stopPropagation()">{{ c.customer_phone }}</a>
+        {% endif %}
+        {% endif %}
+      </div>
+      <div class="cmp-meta">
+        {% if c.agent_name or c.assigned_to %}
+        <span>{{ c.agent_name or c.assigned_to }}</span>
+        {% else %}
+        <span class="is-muted">Unassigned</span>
+        {% endif %}
+        <span class="is-dot">·</span>
+        <span>{{ c.created_at|nice_datetime }}</span>
+        {% if c.last_note and c.status != 'fixed' %}
+        <span class="is-dot">·</span>
+        <span class="cmp-note-preview">{{ c.last_note }}</span>
+        {% endif %}
+        {% if c.rating %}
+        <span class="is-dot">·</span>
+        <span class="stars">{{ '★' * c.rating }}</span>
+        {% endif %}
+      </div>
+    </summary>
+
+    <div class="cmp-body">
+      {% if c.details %}
+      <p class="cmp-details">{{ c.details }}</p>
+      {% endif %}
+      <div class="cmp-logged">Logged by {{ c.created_by or "—" }}</div>
+
+      {% if lc %}
+      <div class="line-check is-{{ lc.status }}{% if lc.verdict %} v-{{ lc.verdict }}{% endif %}">
+        <div class="line-check-h">
+          <strong>Line check</strong>
+          {% if lc.line_name %}<a href="/lines/{{ lc.line_id }}">{{ lc.line_name }}</a>{% endif %}
+          {% if lc.status == 'checking' %}<span class="badge badge-warn">checking Railtel…</span>
+          {% elif lc.status == 'done' %}<span class="badge">{{ verdict_labels.get(lc.verdict, lc.verdict) }}</span>
+            <span class="subtle">confidence {{ lc.confidence }}</span>
+          {% endif %}
         </div>
-        <button class="btn" type="submit">Save note</button>
+        {% if lc.status == 'checking' %}
+          <p class="subtle">Checking {{ (lc.plan.checks or [])|length }} connection(s) on the line. Refresh in a minute.</p>
+        {% else %}
+          <p>{{ lc.summary }}</p>
+        {% endif %}
+        {% if lc.status == 'done' and lc.result.details %}
+          <ol class="line-check-path">
+            {% for d in lc.result.details %}
+              {% if d.kind == 'junction' %}
+                <li class="is-junction{% if lc.result.x_index is not none and lc.result.y_index is not none and d.index > lc.result.x_index and d.index < lc.result.y_index %} is-suspect{% endif %}">◆ {{ d.name }}</li>
+              {% elif d.class != 'not_checked' or d.index == lc.result.target_index %}
+                <li class="is-{{ d.class }}{% if d.index == lc.result.x_index %} is-x{% endif %}{% if d.index == lc.result.y_index %} is-y{% endif %}">
+                  <span class="dot"></span>{{ d.name }}
+                  <span class="subtle">
+                    {% if d.state == 'online' %}online since {{ d.since|nice_datetime or '—' }}
+                    {% elif d.state == 'offline' %}offline since {{ d.since|nice_datetime or '—' }}
+                    {% else %}no answer{% endif %}
+                    {% if d.class == 'earlier' or d.class == 'later' %}· different time, ignored{% endif %}
+                    {% if d.class == 'recovered' %}· came back{% endif %}
+                  </span>
+                </li>
+              {% endif %}
+            {% endfor %}
+          </ol>
+        {% endif %}
+        {% if lc.status == 'no_line' %}<p><a class="btn btn-small" href="/lines">Open Lines</a></p>{% endif %}
+      </div>
+      {% endif %}
+
+      {% if c.status != 'fixed' and (c.category or '').startswith('internet') %}
+      <form method="post" action="/complaints/{{ c.id }}/line-check" class="cmp-action-form">
+        <button class="btn btn-small" type="submit">{% if lc %}Run line check again{% else %}Run line check{% endif %}</button>
       </form>
-      <form class="js-geo" method="post" action="/complaints/{{ c.id }}/fix" style="margin-top:8px"
-            onsubmit="return confirm('Mark this complaint fixed? The office will see your name.')">
-        <input type="hidden" name="lat" value="">
-        <input type="hidden" name="lng" value="">
-        <input type="hidden" name="accuracy" value="">
-        <div class="field">
-          <label>How it was fixed</label>
-          <input type="text" name="resolution" placeholder="Retracked, signal restored">
+      {% endif %}
+
+      {% if c.last_note and not (lc and lc.status == 'done' and c.last_note == lc.summary) %}
+      <div class="cmp-last-note"><strong>Last follow-up</strong> {{ c.last_note }}</div>
+      {% endif %}
+
+      {% if c.status == 'fixed' %}
+      <div class="cmp-fixed-block">
+        <div>Fixed by <strong>{{ c.resolved_by }}</strong> on {{ c.resolved_at }}</div>
+        {% if c.resolution %}<div class="subtle">{{ c.resolution }}</div>{% endif %}
+        {% if c.rating %}
+        <div class="cmp-rating">
+          <span class="stars">{{ '★' * c.rating }}</span><span class="stars is-off">{{ '★' * (5 - c.rating) }}</span>
+          <span class="subtle">customer rating</span>
+          {% if c.rating_comment %} — “{{ c.rating_comment }}”{% endif %}
         </div>
-        <button class="btn btn-ok" type="submit">Mark fixed</button>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="cmp-actions">
+        <section class="cmp-section">
+          <div class="cmp-section-h">
+            <h3>Assignment</h3>
+            <div class="cmp-wa-slot" title="WhatsApp on this phone">
+              {% set wa_now = complaint_whatsapp_primary_url(c.id, c.assigned_agent_id, 'fixed' if c.status == 'fixed' else none) %}
+              {% if wa_now %}
+              <a class="btn btn-small" href="{{ wa_now }}" target="_blank" rel="noopener">This phone</a>
+              {% endif %}
+              {{ complaint_whatsapp_menu(c.id, c.assigned_agent_id, compact=true) }}
+            </div>
+          </div>
+          <form method="post" action="/complaints/{{ c.id }}/assign" class="cmp-action-form cmp-assign">
+            <div class="cmp-inline">
+              <select name="assigned_agent_id" aria-label="Assign to">
+                <option value="">— unassigned —</option>
+                {% for a in agents %}
+                <option value="{{ a.id }}" {% if c.assigned_agent_id == a.id %}selected{% endif %}>{{ a.name }}</option>
+                {% endfor %}
+              </select>
+              <button class="btn btn-small" type="submit">Save</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="cmp-section">
+          <h3>Follow-up</h3>
+          <form method="post" action="/complaints/{{ c.id }}/note" class="cmp-action-form">
+            <div class="cmp-stack">
+              <input type="text" name="last_note" required placeholder="Visited, asked to reboot the STB…">
+              <button class="btn btn-small" type="submit">Save note</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="cmp-section cmp-section-fix">
+          <h3>Resolve</h3>
+          <form class="js-geo cmp-action-form cmp-fix" method="post" action="/complaints/{{ c.id }}/fix"
+                onsubmit="return confirm('Mark this complaint fixed? The office will see your name.')">
+            <input type="hidden" name="lat" value="">
+            <input type="hidden" name="lng" value="">
+            <input type="hidden" name="accuracy" value="">
+            <select name="resolution_category" required
+                    onchange="var i=this.form.querySelector('[name=resolution]');i.required=this.value==='other';i.placeholder=this.value==='other'?'Write what was done':'Extra details (optional)'">
+              <option value="">— pick what fixed it —</option>
+              {% for code, label in complaint_fixes %}
+              <option value="{{ code }}">{{ label }}</option>
+              {% endfor %}
+              <option value="other">Others (write below)</option>
+            </select>
+            <input type="text" name="resolution" placeholder="Extra details (optional)">
+            <button class="btn btn-ok" type="submit">Mark fixed</button>
+          </form>
+        </section>
+      </div>
+      {% endif %}
+      {% if is_admin %}
+      <form method="post" action="/complaints/{{ c.id }}/delete" class="cmp-action-form cmp-delete"
+            onsubmit="return confirm('Delete complaint #{{ c.id }} ({{ c.title }})? This cannot be undone.')">
+        <input type="hidden" name="next" value="/complaints{% if request.query_params %}?{{ request.query_params }}{% endif %}">
+        <button class="btn btn-small btn-danger" type="submit">Delete complaint</button>
       </form>
-    {% endif %}
-  </div>
+      {% endif %}
+    </div>
+  </details>
   {% endfor %}
+</div>
+<script>
+(function () {
+  var id = (location.hash || "").replace(/^#/, "");
+  if (!id) return;
+  var el = document.getElementById(id);
+  if (el && el.tagName === "DETAILS") {
+    el.open = true;
+    el.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+})();
+</script>
 {% else %}
 <div class="card"><div class="empty">No complaints in this view. Open a customer and log one there.</div></div>
 {% endif %}

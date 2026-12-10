@@ -84,7 +84,7 @@
       <a class="v2-action v2-action-icon" href="/customers/{{ cid }}" title="Customer details" aria-label="Customer details">i</a>
       {{ customer_feed_actions(item, cid, can, next_url, only_provider) }}
       {% if can('customer_whatsapp') %}
-      {{ whatsapp_menu(name, item.phone, provider, item.providers, compact=true, customer_id=cid) }}
+      {{ whatsapp_menu(name, item.phone, provider, item.providers, compact=true, customer_id=cid, expiry=(item.next_expiry or item.effective_expiry or item.expiry_date)) }}
       {% endif %}
     </div>
   </div>

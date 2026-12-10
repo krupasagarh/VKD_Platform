@@ -27,6 +27,7 @@ _wa_worker_lock = threading.Lock()
 _wa_busy: tuple[float, float] | None = None
 # A Playwright driver crash leaves the worker blocked forever; past this margin we abandon it.
 _WA_STUCK_GRACE_SEC = 600.0
+_WA_RESET_AFTER_FAILURES = 2
 
 
 @dataclass
@@ -182,12 +183,19 @@ def _dispatch(fn, /, *args, timeout: float = 600.0, **kwargs):
     return result.value
 
 
+def _reset_hung_browser(reason: str) -> None:
+    log.warning("WhatsApp browser not responding (%s) — restarting it", reason)
+    _kill_profile_browsers()
+    _close_whatsapp_session_impl()
+
+
 def _wa_worker_loop(cmd_queue: queue.Queue) -> None:
     global _session, _wa_busy
     owner = threading.get_ident()
     if _session.worker_thread_id not in (None, owner):
         _discard_stale_session()
     _session.worker_thread_id = owner
+    fail_streak = 0
 
     while True:
         item = cmd_queue.get()
@@ -198,17 +206,24 @@ def _wa_worker_loop(cmd_queue: queue.Queue) -> None:
         _wa_busy = (time.monotonic(), cmd_timeout)
         try:
             result.value = fn(*args, **kwargs)
+            fail_streak = 0
         except BaseException as exc:
             if cmd_queue is not _wa_cmd_queue:
                 pass  # abandoned worker: the session now belongs to its replacement
             elif _is_thread_error(exc):
                 log.warning("WhatsApp Playwright thread mismatch - resetting session")
                 _close_whatsapp_session_impl()
-            else:
-                msg = str(exc).lower()
-                if _is_browser_crash(exc):
-                    log.warning("WhatsApp browser session crashed — resetting: %s", exc)
-                    _close_whatsapp_session_impl()
+                fail_streak = 0
+            elif _is_browser_crash(exc):
+                log.warning("WhatsApp browser session crashed — resetting: %s", exc)
+                _close_whatsapp_session_impl()
+                fail_streak = 0
+            elif "is not on whatsapp" not in str(exc).lower():
+                # A frozen tab fails every send the same way; a fresh browser keeps the login.
+                fail_streak += 1
+                if fail_streak >= _WA_RESET_AFTER_FAILURES:
+                    _reset_hung_browser(f"{fail_streak} sends failed in a row: {exc}")
+                    fail_streak = 0
             result.error = exc
         finally:
             if cmd_queue is _wa_cmd_queue:

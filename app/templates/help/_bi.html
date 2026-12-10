@@ -1,0 +1,16 @@
+{% macro bi_title(kn, en) %}
+<h1 class="help-title">{{ en }}</h1>
+<p class="help-kn-line">{{ kn }}</p>
+{% endmacro %}
+
+{% macro bi_lead(kn, en) %}
+<p class="help-lead-en">{{ en }}</p>
+<p class="help-kn-line">{{ kn }}</p>
+{% endmacro %}
+
+{% macro bi_hint(kn, en) %}
+<p class="pay-hint help-hint">
+  <span class="help-en">{{ en }}</span>
+  <span class="help-kn-line">{{ kn }}</span>
+</p>
+{% endmacro %}

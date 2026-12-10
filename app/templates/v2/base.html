@@ -5,13 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="{% if field_duty_on %}#14532d{% else %}#0a0a0a{% endif %}">
   <title>{% block title %}VK Digital{% endblock %}</title>
-  <link rel="stylesheet" href="/static/v2/app.css?v=act15">
+  <link rel="stylesheet" href="/static/v2/app.css?v=flash5s">
   <link rel="icon" href="/static/favicon.png?v=1">
   <style>
-    .v2-action-bar { display: flex; align-items: stretch; gap: 6px; width: 100%; }
-    .v2-action-bar .v2-inline-form { display: flex; margin: 0; }
+    .v2-action-bar { display: flex; align-items: stretch; gap: 6px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+    .v2-action-bar .v2-inline-form { display: flex; margin: 0; min-width: 0; }
     .v2-action-bar .v2-inline-form .v2-action { width: 100%; }
-    .v2-action-bar .wa-menu { display: flex; flex: 0 0 auto; align-items: stretch; }
+    .v2-action-bar .wa-menu,
+    .v2-action-bar .later-menu {
+      display: inline-block; flex: 0 0 auto; align-self: stretch; vertical-align: top;
+    }
+    .v2-action-bar .later-menu > summary.v2-action {
+      height: 40px; min-height: 40px; width: 100%; box-sizing: border-box;
+    }
     .v2-action {
       -webkit-appearance: none; appearance: none;
       display: inline-flex; align-items: center; justify-content: center;
@@ -26,12 +32,15 @@
     a.v2-action, a.v2-action:hover { color: #0f2744; text-decoration: none; }
     .v2-action-amt {
       font-variant-numeric: tabular-nums; font-weight: 800;
-      background: #f8fafc; min-width: 4.6rem; cursor: default; pointer-events: none;
+      background: #f8fafc; min-width: 3.5rem; cursor: default; pointer-events: none;
     }
     .v2-action-amt.is-due { background: #111; color: #f5c518; border-color: #111; }
     .v2-action-icon { width: 40px; min-width: 40px; padding: 0; font-family: Georgia, "Times New Roman", serif; font-style: italic; font-size: 16px; }
-    .v2-action-collect, a.v2-action-collect, a.v2-action-collect:hover { background: #f5c518; border-color: #e0b40a; color: #111; flex: 1 1 auto; }
-    .v2-action-later, button.v2-action-later { background: #fff; color: #0f2744; min-width: 4.4rem; }
+    .v2-action-collect, a.v2-action-collect, a.v2-action-collect:hover,
+    body.field-on-duty .v2-action-collect, body.field-on-duty a.v2-action-collect {
+      background: #f5c518; border-color: #e0b40a; color: #111; flex: 1 1 0; min-width: 0;
+    }
+    .v2-action-later, button.v2-action-later { background: #fff; color: #0f2744; min-width: 0; }
     .v2-action-open, a.v2-action-open, a.v2-action-open:hover { background: #0f2744; border-color: #0f2744; color: #fff; flex: 1 1 auto; }
     .v2-action-bar .wa-menu-icon .wa-menu-toggle {
       height: 40px; min-height: 40px; width: 40px; min-width: 40px;
@@ -39,6 +48,21 @@
     }
     .v2-action-bar .wa-menu-icon .wa-menu-toggle::after { display: none; }
     .v2-card-foot--actions { background: #fafafa; border-top-color: #e5e7eb; }
+    .wa-menu:not([open]) > .wa-menu-list { display: none !important; }
+    .v2-tile-balance-hold { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+    .v2-home-money .v2-tile-balance-hold .v2-balance-value,
+    .v2-tile-balance-hold .v2-balance-value[hidden] { display: none !important; }
+    .v2-home-money .v2-tile-balance-hold.is-reveal .v2-balance-value { display: inline !important; }
+    .v2-home-money .v2-tile-balance-hold.is-reveal .v2-balance-hidden { display: none !important; }
+    .v2-home-money .v2-tile-balance-hold.is-reveal .v2-tile-num { overflow: visible; font-size: clamp(13px, 3.6vw, 18px); }
+    .v2-leds { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; }
+    .v2-who-bar .v2-leds { margin-left: auto; margin-right: 8px; }
+    .v2-led { width: 10px; height: 10px; border-radius: 50%; flex: none; animation: v2-led-pulse 1.4s ease-in-out infinite; }
+    .v2-led-renew { background: #dc2626; box-shadow: 0 0 0 3px rgba(220,38,38,.22); text-decoration: none; display: inline-block; }
+    .v2-led-complaint { background: #ea580c; box-shadow: 0 0 0 3px rgba(234,88,12,.28); }
+    .v2-led-fixed { background: #0d9488; box-shadow: 0 0 0 3px rgba(13,148,136,.28); }
+    .v2-led-wa { background: #25d366; box-shadow: 0 0 0 3px rgba(37,211,102,.28); text-decoration: none; display: inline-block; }
+    @keyframes v2-led-pulse { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
   </style>
 </head>
 <body{% if field_duty_on %} class="field-on-duty"{% endif %}
@@ -48,12 +72,49 @@
   {% if current_agent %}
   <div class="v2-who-bar">
     <span>{{ current_agent.name }}</span>
+    <span class="v2-leds" aria-hidden="true">
+      {% if running_jobs and can('portal_actions') %}
+      {% set rj = running_jobs[0] %}
+      <a class="v2-led v2-led-renew" href="/jobs/{{ rj.id }}" title="Renewal / job in process"></a>
+      {% endif %}
+      {% if nav.wa_confirms %}<a class="v2-led v2-led-wa" href="/v2/wa-confirmations" title="WhatsApp confirmation waiting"></a>{% endif %}
+      {% if nav.complaints_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
+      {% if nav.complaints_fixed_new %}<span class="v2-led v2-led-fixed" title="Complaint just solved"></span>{% endif %}
+    </span>
     {% include "_field_duty_toggle.html" %}
   </div>
   {% endif %}
 
   {% if flash %}
-  <div class="v2-flash v2-flash-{{ flash_level }}">{{ flash }}</div>
+  <div class="v2-flash v2-flash-{{ flash_level }} js-auto-flash">
+    <div>{{ flash }}</div>
+    {% if whatsapp_open_url %}
+    <div style="margin-top:8px">
+      {% from "_whatsapp_link.html" import whatsapp_link %}
+      {{ whatsapp_link(whatsapp_open_url, "Open WhatsApp on this phone" if whatsapp_auto_open else "Open WhatsApp") }}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if whatsapp_auto_open and whatsapp_open_url %}
+  <script>
+  (function () {
+    var url = {{ whatsapp_open_url|tojson }};
+    if (!url) return;
+    try {
+      var key = "vk-wa-open:" + url;
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch (err) {}
+    setTimeout(function () {
+      var link = document.querySelector(".v2-flash a.wa-btn, .flash-wa-row a.wa-btn");
+      if (link) { link.click(); return; }
+      var opened = null;
+      try { opened = window.open(url, "_blank", "noopener"); } catch (err) {}
+      if (!opened) window.location.href = url;
+    }, 400);
+  })();
+  </script>
   {% endif %}
 
   {% block content %}{% endblock %}
@@ -61,7 +122,7 @@
 
 {% include "v2/_nav.html" %}
 
-<script src="/static/field.js?v=wa8"></script>
+<script src="/static/field.js?v=flash5s"></script>
 {% block extra_js %}{% endblock %}
 <script>
 (function () {

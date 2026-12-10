@@ -5,6 +5,7 @@ Wording lives in `wa_templates` (editable under Settings → WhatsApp templates)
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from urllib.parse import quote
 
 from . import wa_templates
@@ -57,13 +58,32 @@ def simple_customer_text(
     provider: str | None = None,
     *,
     providers_csv: str | None = None,
+    **extra,
 ) -> str:
-    """Templates that only need {name} and {service}."""
+    """Templates that need {name}, {service}, and optional extra placeholders."""
     return wa_templates.render(
         key,
         name=_safe_name(name),
         service=service_label(provider, providers_csv=providers_csv),
+        **extra,
     )
+
+
+def renewal_status_phrase(expiry=None) -> str:
+    """Phrase for the renewal reminder — includes the real date when known."""
+    from .money import fmt_date_display, parse_date, today
+
+    day = parse_date(expiry) if not hasattr(expiry, "year") else expiry
+    if day is None:
+        return "has expired"
+    label = fmt_date_display(day)
+    if label == "—":
+        return "has expired"
+    if day < today():
+        return f"expired on {label}"
+    if day == today():
+        return f"renewal date is today ({label})"
+    return f"renewal date is {label}"
 
 
 def _whatsapp_compose_url(
@@ -73,11 +93,14 @@ def _whatsapp_compose_url(
     *,
     provider: str | None = None,
     providers_csv: str | None = None,
+    **extra,
 ) -> str | None:
     wa_phone = normalize_wa_phone(phone)
     if not wa_phone:
         return None
-    msg = simple_customer_text(key, name, provider, providers_csv=providers_csv)
+    msg = simple_customer_text(
+        key, name, provider, providers_csv=providers_csv, **extra
+    )
     return f"https://wa.me/{wa_phone}?text={quote(msg)}"
 
 
@@ -86,10 +109,16 @@ def expired_whatsapp_url(
     phone: str | None,
     provider: str | None = None,
     providers_csv: str | None = None,
+    expiry=None,
 ) -> str | None:
-    """WhatsApp compose URL for an expired-service reminder, or None if no phone."""
+    """WhatsApp compose URL for a renewal reminder, or None if no phone."""
     return _whatsapp_compose_url(
-        name, phone, "expired", provider=provider, providers_csv=providers_csv
+        name,
+        phone,
+        "expired",
+        provider=provider,
+        providers_csv=providers_csv,
+        status_phrase=renewal_status_phrase(expiry),
     )
 
 
@@ -98,10 +127,22 @@ def expiring_tonight_whatsapp_url(
     phone: str | None,
     provider: str | None = None,
     providers_csv: str | None = None,
+    expiry=None,
 ) -> str | None:
     """WhatsApp compose URL — service expires tonight."""
+    from .money import fmt_date_display, parse_date, today
+
+    day = parse_date(expiry) if expiry is not None and not hasattr(expiry, "year") else expiry
+    expiry_label = fmt_date_display(day or today())
+    if expiry_label == "—":
+        expiry_label = fmt_date_display(today())
     return _whatsapp_compose_url(
-        name, phone, "expiring_tonight", provider=provider, providers_csv=providers_csv
+        name,
+        phone,
+        "expiring_tonight",
+        provider=provider,
+        providers_csv=providers_csv,
+        expiry_date=expiry_label,
     )
 
 
@@ -110,8 +151,15 @@ def expired_whatsapp_text(
     provider: str | None = None,
     *,
     providers_csv: str | None = None,
+    expiry=None,
 ) -> str:
-    return simple_customer_text("expired", name, provider, providers_csv=providers_csv)
+    return simple_customer_text(
+        "expired",
+        name,
+        provider,
+        providers_csv=providers_csv,
+        status_phrase=renewal_status_phrase(expiry),
+    )
 
 
 def invoice_whatsapp_target_phone(customer_phone: str | None) -> str | None:
@@ -227,11 +275,42 @@ def payment_received_whatsapp_text(
     )
 
 
+def _parse_stamp(value: str | None) -> datetime | None:
+    try:
+        return datetime.strptime((value or "").strip()[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def complaint_time_text(value: str | None) -> str:
+    """'14 Nov 2026, 9:12 AM' from a stored timestamp; '' when unknown."""
+    at = _parse_stamp(value)
+    if at is None:
+        return ""
+    return f"{at.day} {at.strftime('%b %Y')}, {at.strftime('%I:%M %p').lstrip('0')}"
+
+
+def complaint_duration_text(start: str | None, end: str | None) -> str:
+    """How long a complaint took: '45 min', '3 h 10 min', '2 days 4 h'."""
+    a, b = _parse_stamp(start), _parse_stamp(end)
+    if a is None or b is None or b < a:
+        return ""
+    minutes = int((b - a).total_seconds() // 60)
+    days, rest = divmod(minutes, 24 * 60)
+    hours, mins = divmod(rest, 60)
+    if days:
+        return f"{days} day{'s' if days > 1 else ''}" + (f" {hours} h" if hours else "")
+    if hours:
+        return f"{hours} h" + (f" {mins} min" if mins else "")
+    return f"{max(mins, 1)} min"
+
+
 def complaint_technician_assigned_whatsapp_text(
     name: str | None,
     *,
     title: str,
     technician: str,
+    raised_at: str | None = None,
 ) -> str:
     """Tell the customer a technician is assigned for their complaint."""
     return wa_templates.render(
@@ -239,7 +318,46 @@ def complaint_technician_assigned_whatsapp_text(
         name=_safe_name(name),
         title=(title or "your complaint").strip() or "your complaint",
         technician=(technician or "our technician").strip() or "our technician",
+        raised=complaint_time_text(raised_at),
     )
+
+
+def complaint_fixed_whatsapp_text(
+    name: str | None,
+    *,
+    title: str,
+    technician: str,
+    fix: str = "",
+    rating_link: str = "",
+    raised_at: str | None = None,
+    fixed_at: str | None = None,
+) -> str:
+    """Tell the customer their complaint is fixed and the service is working."""
+    return wa_templates.render(
+        "complaint_fixed_customer",
+        name=_safe_name(name),
+        title=(title or "your complaint").strip() or "your complaint",
+        technician=(technician or "our technician").strip() or "our technician",
+        fix=(fix or "").strip(),
+        rating_link=(rating_link or "").strip(),
+        raised=complaint_time_text(raised_at),
+        fixed_at=complaint_time_text(fixed_at),
+        fix_time=complaint_duration_text(raised_at, fixed_at),
+    )
+
+
+def area_notice_whatsapp_text(stage: str, name: str | None, **values: str) -> str:
+    """Outage / maintenance / restored message for one customer on a Hathway node."""
+    key = {"outage": "outage_notice", "maintenance": "maintenance_notice"}.get(stage, "service_restored")
+    return wa_templates.render(key, name=_safe_name(name), **values)
+
+
+def line_help_whatsapp_url(name: str | None, phone: str | None) -> str | None:
+    """Public line-down helper link for the customer to tap in WhatsApp."""
+    from .line_help import public_url
+
+    text = simple_customer_text("line_help", name, "railtel", help_url=public_url())
+    return whatsapp_text_url(phone, text)
 
 
 def whatsapp_text_url(phone: str | None, text: str) -> str | None:
@@ -333,6 +451,7 @@ def _complaint_customer_block(
     customer_phone: str | None = None,
     address: str | None = None,
     complaint_title: str | None = None,
+    raised_at: str | None = None,
 ) -> str:
     """Customer lines for complaint WhatsApp — Railtel login or STB as Customer ID."""
     lines = [
@@ -350,6 +469,9 @@ def _complaint_customer_block(
     title = (complaint_title or "").strip()
     if title:
         lines.append(f"Complaint: {title}")
+    raised = complaint_time_text(raised_at)
+    if raised:
+        lines.append(f"Raised: {raised}")
     return "\n".join(lines)
 
 
@@ -361,6 +483,7 @@ def _complaint_customer_line(
     address: str | None = None,
     customer_service_id: str | None = None,
     complaint_title: str | None = None,
+    raised_at: str | None = None,
 ) -> str:
     service_id = (customer_service_id or "").strip() or (customer_code or "").strip()
     return _complaint_customer_block(
@@ -369,6 +492,7 @@ def _complaint_customer_line(
         customer_phone=customer_phone,
         address=address,
         complaint_title=complaint_title,
+        raised_at=raised_at,
     )
 
 
@@ -390,6 +514,8 @@ def complaint_whatsapp_text(
     resolution: str | None = None,
     platform_url: str | None = None,
     for_agent: bool = False,
+    raised_at: str | None = None,
+    fixed_at: str | None = None,
 ) -> str:
     """Plain-text alert for technicians / assigned agents."""
     event = (event or "").strip().lower()
@@ -401,6 +527,7 @@ def complaint_whatsapp_text(
         customer_service_id=customer_service_id,
         address=address,
         complaint_title=title,
+        raised_at=raised_at,
     )
     values = {
         "complaint_id": str(complaint_id),
@@ -411,6 +538,7 @@ def complaint_whatsapp_text(
         "actor": (actor or "").strip(),
         "note": (note or "").strip() or "—",
         "resolution": (resolution or "").strip() or "Fixed",
+        "fix_time": complaint_duration_text(raised_at, fixed_at) if event == "fixed" else "",
     }
     if event == "opened":
         key = "complaint_opened"

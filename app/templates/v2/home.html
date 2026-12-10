@@ -14,6 +14,16 @@
       {% if settings.upstream_mode != 'live' %}
       <span class="v2-sim-dot">Sim</span>
       {% endif %}
+      {% set cmp = stats.get('complaints') or {} %}
+      <span class="v2-leds" aria-hidden="true">
+        {% if running_jobs and can('portal_actions') %}
+        {% set rj = running_jobs[0] %}
+        <a class="v2-led v2-led-renew" href="/jobs/{{ rj.id }}" title="Renewal / job in process"></a>
+        {% endif %}
+        {% if (stats.get('wa_confirms') or 0) %}<a class="v2-led v2-led-wa" href="/v2/wa-confirmations" title="WhatsApp confirmation waiting"></a>{% endif %}
+        {% if cmp.led_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
+        {% if cmp.led_fixed %}<span class="v2-led v2-led-fixed" title="Complaint just solved"></span>{% endif %}
+      </span>
     </div>
     {% if can('customers_view') or can('payments') %}
     <a class="v2-icon-btn" href="/v2/customers" aria-label="Search customers" title="Search customers">
@@ -28,5 +38,62 @@
 {% endblock %}
 
 {% block content %}
-{{ landing_cards(stats, can, fixed_provider, hide_collection=hide_collection, nav=nav, collector_stats=collector_stats) }}
+{{ landing_cards(stats, can, fixed_provider, hide_collection=hide_collection, nav=nav, collector_stats=collector_stats, is_admin=is_admin) }}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  document.querySelectorAll(".v2-home-fold[data-fold-key]").forEach(function (el) {
+    var key = "v2-home-" + el.getAttribute("data-fold-key");
+    try {
+      var saved = localStorage.getItem(key);
+      if (saved === "0") el.open = false;
+      if (saved === "1") el.open = true;
+    } catch (err) {}
+    if (el.classList.contains("is-alert-open") || el.classList.contains("is-alert-fixed")) {
+      el.open = true;
+    }
+    el.addEventListener("toggle", function () {
+      try { localStorage.setItem(key, el.open ? "1" : "0"); } catch (err) {}
+    });
+  });
+  document.querySelectorAll(".v2-tile-balance-hold").forEach(function (el) {
+    if (el.dataset.holdBound) return;
+    el.dataset.holdBound = "1";
+    var value = el.querySelector(".v2-balance-value");
+    var show = function () {
+      el.classList.add("is-reveal");
+      if (value) value.removeAttribute("hidden");
+    };
+    var hide = function () {
+      el.classList.remove("is-reveal");
+      if (value) value.setAttribute("hidden", "");
+    };
+    el.addEventListener("pointerdown", function (event) {
+      if (event.pointerType === "touch") return;
+      if (event.button !== 0) return;
+      show();
+      if (el.setPointerCapture && event.pointerId != null) {
+        try { el.setPointerCapture(event.pointerId); } catch (err) {}
+      }
+    });
+    el.addEventListener("pointerup", function (event) {
+      if (event.pointerType === "touch") return;
+      hide();
+    });
+    el.addEventListener("pointercancel", function (event) {
+      if (event.pointerType === "touch") return;
+      hide();
+    });
+    el.addEventListener("touchstart", function (event) {
+      event.preventDefault();
+      show();
+    }, { passive: false });
+    el.addEventListener("touchend", hide);
+    el.addEventListener("touchcancel", hide);
+    el.addEventListener("contextmenu", function (event) { event.preventDefault(); });
+  });
+})();
+</script>
 {% endblock %}

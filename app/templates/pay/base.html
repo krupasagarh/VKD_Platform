@@ -6,11 +6,12 @@
   <meta name="theme-color" content="#0a0a0a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>{% block title %}Pay bill{% endblock %} · VK Digital</title>
-  <link rel="stylesheet" href="/static/pay.css?v=7">
+  <link rel="stylesheet" href="/static/pay.css?v=21">
   <link rel="icon" href="/static/favicon.png">
   {% block head_extra %}{% endblock %}
 </head>
-<body class="pay-body">
+<body class="pay-body{% block body_class %}{% endblock %}">
+  {% block header %}
   <header class="pay-header">
     <div class="pay-header-inner">
       <div class="pay-logo-wrap">
@@ -18,6 +19,7 @@
       </div>
     </div>
   </header>
+  {% endblock %}
   <main class="pay-main">
     {% if flash %}
     <section class="pay-card {% if flash_level == 'err' %}pay-alert{% else %}pay-muted-box{% endif %}" role="status">{{ flash }}</section>
@@ -25,7 +27,9 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="pay-footer">
+    {% block footer_brand %}
     <span class="pay-footer-name">{{ operator }} · Tiptur</span>
+    {% endblock %}
     {% block footer %}
     <a href="/pay">← Enter another mobile number</a>
     {% endblock %}

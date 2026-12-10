@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 
 from fastapi import Request
@@ -32,7 +33,8 @@ def request_ip(request: Request) -> str:
     client = getattr(request, "client", None)
     return (client.host if client else "") or "unknown"
 
-PUBLIC_PATH_PREFIXES = ("/login", "/static", "/healthz", "/favicon.ico")
+PUBLIC_PATH_PREFIXES = ("/login", "/static", "/healthz", "/favicon.ico", "/rate/")
+PUBLIC_HELP_PREFIX = "/help"
 
 # Customer self-pay (QR → phone → UPI). Staff confirm at /pay/admin/* (still logged-in).
 PUBLIC_PAY_PREFIX = "/pay"
@@ -82,8 +84,12 @@ PATH_PERMISSIONS = (
     ("/sync", "providers"),
     ("/jobs", "portal_actions"),
     ("/packages", "packages"),
+    ("/reports", "activity"),
     ("/activity", "activity"),
     ("/complaints", "complaints"),
+    ("/lines", "complaints"),
+    ("/offline", "complaints"),
+    ("/hathway-network", "complaints"),
     ("/bills", "bills"),
     ("/inventory", "inventory"),
     ("/customers/new", "customers_edit"),
@@ -120,9 +126,58 @@ def parse_provider_scope(raw) -> str:
     return val if val in PROVIDER_SCOPE_KEYS else "both"
 
 
+def areas_limited(agent: dict | None) -> bool:
+    """True when this login may only see customers in its assigned areas."""
+    return bool(agent and agent.get("active") and agent.get("limit_to_areas"))
+
+
+# Showcase admin: show about this much total outstanding (display only — live bills unchanged).
+SHOWCASE_DUE_TARGET_PAISE = 80_000 * 100
+
+
+def showcase_due_scale(conn, agent: dict | None) -> float:
+    """Factor to shrink due amounts on screen for an area-limited showcase login."""
+    if not areas_limited(agent):
+        return 1.0
+    from . import repo
+
+    total = repo.territory_outstanding_paise(
+        conn,
+        int(agent["id"]),
+        provider=agent_provider_scope(agent) or "",
+    )
+    if total <= SHOWCASE_DUE_TARGET_PAISE:
+        return 1.0
+    return SHOWCASE_DUE_TARGET_PAISE / float(total)
+
+
+def scale_due_paise(paise, scale: float) -> int:
+    raw = int(paise or 0)
+    if scale >= 0.999:
+        return raw
+    return max(0, int(round(raw * scale)))
+
+
+def apply_showcase_dues(payload: dict, scale: float, *, keys: tuple[str, ...] = ("due_paise", "outstanding_paise")) -> dict:
+    """Scale known due fields on a stats/ledger dict (and one level of nested dicts)."""
+    if scale >= 0.999 or not payload:
+        return payload
+    out = dict(payload)
+    for key in keys:
+        if key in out and out[key] is not None:
+            out[key] = scale_due_paise(out[key], scale)
+    for key, value in list(out.items()):
+        if isinstance(value, dict) and any(k in value for k in keys):
+            out[key] = apply_showcase_dues(value, scale, keys=keys)
+    return out
+
+
 def agent_provider_scope(agent: dict | None) -> str | None:
     """Return railtel/hathway when the agent is limited, else None (full access)."""
-    if not agent or agent.get("role") == "admin":
+    if not agent:
+        return None
+    # Full owner admin sees both ISPs; area-limited admins still honour provider_scope.
+    if agent.get("role") == "admin" and not areas_limited(agent):
         return None
     scope = parse_provider_scope(agent.get("provider_scope"))
     return None if scope == "both" else scope
@@ -171,7 +226,7 @@ def can_use_settlements(agent: dict | None) -> bool:
 
 def sees_all_settlements(agent: dict | None) -> bool:
     """Only the owner sees every agent's handover. Collectors see their own."""
-    return bool(agent and agent.get("role") == "admin")
+    return bool(agent and agent.get("role") == "admin" and not areas_limited(agent))
 
 
 def scoped_connections(agent: dict | None, connections: list) -> list:
@@ -193,8 +248,12 @@ def scoped_connections(agent: dict | None, connections: list) -> list:
 
 
 def collector_territory_limited(agent: dict | None) -> bool:
-    """Non-admin collectors are limited to assigned areas and override customers."""
-    return bool(agent and agent.get("active") and agent.get("role") != "admin")
+    """Collectors, and area-limited admins, are limited to assigned areas / overrides."""
+    return bool(
+        agent
+        and agent.get("active")
+        and (agent.get("role") != "admin" or areas_limited(agent))
+    )
 
 
 def job_requested_by(agent: dict | None) -> str:
@@ -210,12 +269,19 @@ def collector_id_for(agent: dict | None) -> int | None:
     return None
 
 
+def area_limit_id(agent: dict | None) -> int | None:
+    """Only set for logins that must be hard-filtered to assigned areas on customer lists."""
+    if areas_limited(agent):
+        return int(agent["id"])
+    return None
+
+
 def customer_accessible(conn, agent: dict | None, customer) -> bool:
     """Whether this login may open the customer.
 
-    ISP scope still applies (Railtel-only / Hathway-only). Area assignment does
-    not hide customers — collectors with the same providers see the same
-    customer records as admin, including Railtel imports with a blank locality.
+    ISP scope still applies (Railtel-only / Hathway-only). Normal collectors see
+    every customer of their ISP. Area-limited logins (showcase admin) only see
+    customers in their assigned localities.
     """
     if customer is None:
         return False
@@ -225,7 +291,13 @@ def customer_accessible(conn, agent: dict | None, customer) -> bool:
             (int(customer["id"]),),
         ).fetchone():
             return False
-    return customer_in_agent_scope(agent, customer, conn)
+    if not customer_in_agent_scope(agent, customer, conn):
+        return False
+    if areas_limited(agent) and conn is not None:
+        from . import repo
+
+        return repo.customer_visible_to_collector(conn, int(agent["id"]), customer)
+    return True
 
 
 def scoped_provider(agent: dict | None, provider: str = "") -> str:
@@ -259,16 +331,27 @@ def agent_from_row(row) -> dict:
         "provider_scope": parse_provider_scope(
             row["provider_scope"] if "provider_scope" in row.keys() else "both"
         ),
+        "limit_to_areas": bool(row["limit_to_areas"]) if "limit_to_areas" in row.keys() else False,
         "active": bool(row["active"]),
         "last_login_at": (row["last_login_at"] if "last_login_at" in row.keys() else "") or "",
         "last_seen_at": (row["last_seen_at"] if "last_seen_at" in row.keys() else "") or "",
         "field_duty_on": bool(row["field_duty_on"]) if "field_duty_on" in row.keys() else False,
         "field_duty_at": (row["field_duty_at"] if "field_duty_at" in row.keys() else "") or "",
+        "complaints_seen_at": (
+            (row["complaints_seen_at"] if "complaints_seen_at" in row.keys() else "") or ""
+        ),
     }
+
+
+def is_admin(agent: dict | None) -> bool:
+    return bool(agent and agent.get("active") and agent.get("role") == "admin")
 
 
 def can(agent: dict | None, permission: str) -> bool:
     if not agent or not agent.get("active"):
+        return False
+    # Showcase / area-limited admin cannot manage other agents or settings that grant access.
+    if areas_limited(agent) and permission == "agents":
         return False
     if agent.get("role") == "admin":
         return True
@@ -303,11 +386,49 @@ def read_token(token: str | None) -> int | None:
     return agent_id
 
 
+_AGENT_CACHE: dict[int, tuple[float, dict]] = {}
+_AGENT_CACHE_TTL = 8.0
+_agent_cache_lock = threading.Lock()
+
+
+def cached_agent(agent_id: int) -> dict | None:
+    """In-memory copy of the signed-in agent so most taps skip a sqlite open."""
+    if not agent_id:
+        return None
+    now = time.monotonic()
+    with _agent_cache_lock:
+        hit = _AGENT_CACHE.get(int(agent_id))
+    if not hit:
+        return None
+    stamp, agent = hit
+    if now - stamp > _AGENT_CACHE_TTL:
+        return None
+    return dict(agent)
+
+
+def remember_agent(agent: dict | None) -> None:
+    if not agent or not agent.get("id"):
+        return
+    with _agent_cache_lock:
+        _AGENT_CACHE[int(agent["id"])] = (time.monotonic(), dict(agent))
+
+
+def invalidate_agent_cache(agent_id: int | None = None) -> None:
+    with _agent_cache_lock:
+        if agent_id is None:
+            _AGENT_CACHE.clear()
+        else:
+            _AGENT_CACHE.pop(int(agent_id), None)
+
+
 def load_agent(conn, agent_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
     if row is None or not row["active"]:
+        invalidate_agent_cache(agent_id)
         return None
-    return agent_from_row(row)
+    agent = agent_from_row(row)
+    remember_agent(agent)
+    return agent
 
 
 def find_agent_by_username(conn, username: str):
@@ -383,6 +504,13 @@ def mark_agent_login(conn, agent_id: int) -> None:
     except Exception:
         return
     _SEEN_TOUCH[int(agent_id)] = time.time()
+
+
+def seen_touch_due(agent_id: int) -> bool:
+    if not agent_id:
+        return False
+    last = _SEEN_TOUCH.get(int(agent_id), 0)
+    return (time.time() - last) >= _SEEN_TOUCH_SECONDS
 
 
 def touch_agent_seen(conn, agent_id: int) -> None:
@@ -468,6 +596,8 @@ def is_public_path(path: str) -> bool:
     if path.startswith("/pay/admin"):
         return False
     if path == PUBLIC_PAY_PREFIX or path.startswith(PUBLIC_PAY_PREFIX + "/"):
+        return True
+    if path == PUBLIC_HELP_PREFIX or path.startswith(PUBLIC_HELP_PREFIX + "/"):
         return True
     return any(
         path == prefix or path.startswith(prefix + "/") or path.startswith(prefix)

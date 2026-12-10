@@ -22,6 +22,7 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -116,6 +117,26 @@ SYNC_DEFAULTS = {
 
 _worker_thread: threading.Thread | None = None
 _stop_event = threading.Event()
+# WhatsApp for outside-portal renews — queued here, sent after the DB transaction.
+_pending_outside_renew_wa: list[dict] = []
+
+# After a tap-to-queue, wait before launching Chromium so the phone's 303 GET
+# can finish. Cloudflare 502s if the origin cannot accept that next request.
+_UI_QUIET_SECONDS = 2.5
+_ui_quiet_until = 0.0
+_ui_quiet_lock = threading.Lock()
+
+
+def hold_portal_for_ui(seconds: float = _UI_QUIET_SECONDS) -> None:
+    """Pause claiming the next portal job so the operator's page can load."""
+    global _ui_quiet_until
+    with _ui_quiet_lock:
+        _ui_quiet_until = max(_ui_quiet_until, time.monotonic() + seconds)
+
+
+def _portal_quiet_remaining() -> float:
+    with _ui_quiet_lock:
+        return max(0.0, _ui_quiet_until - time.monotonic())
 
 
 class RenewNotAllowed(Exception):
@@ -159,6 +180,16 @@ def enqueue_job(
     if (row["provider"] or "").lower() in ("iptv", "ott"):
         needs_confirmation = False
 
+    if action in ("renew", "activate", "status") and not quiet:
+        recent = (datetime.now() - timedelta(seconds=45)).strftime("%Y-%m-%d %H:%M:%S")
+        open_job = conn.execute(
+            "SELECT id FROM upstream_jobs WHERE connection_id = ? AND action = ? "
+            f"AND status IN ({_OPEN_SQL}) AND created_at >= ? ORDER BY id DESC LIMIT 1",
+            (connection_id, action, recent),
+        ).fetchone()
+        if open_job:
+            return int(open_job["id"])
+
     status = "awaiting_confirm" if needs_confirmation else "queued"
     stamp = now_iso()
     cursor = conn.execute(
@@ -196,6 +227,8 @@ def enqueue_job(
             connection_id=connection_id,
             meta_json=json.dumps({"job_id": job_id, "action": action, "status": status}),
         )
+    if status == "queued" and priority <= PRIORITY_INTERACTIVE:
+        hold_portal_for_ui()
     return job_id
 
 
@@ -206,6 +239,7 @@ def enqueue_status_batch(
     connection_ids: list[int],
     requested_by: str,
     priority: int = PRIORITY_EXPIRED_REFRESH,
+    allow_parallel: bool = False,
 ) -> int | None:
     """Queue one multi-subscriber status job (single portal login)."""
     prov = (provider or "").strip().lower()
@@ -213,7 +247,7 @@ def enqueue_status_batch(
     if not ids or prov not in ("railtel", "hathway"):
         return None
 
-    open_batch = conn.execute(
+    open_batch = None if allow_parallel else conn.execute(
         "SELECT id FROM upstream_jobs WHERE provider = ? AND action = 'status_batch' "
         f"AND status IN ({_OPEN_SQL}) LIMIT 1",
         (prov,),
@@ -336,6 +370,8 @@ def enqueue_provider_job(
         actor=requested_by,
         meta_json=json.dumps({"job_id": job_id, "action": action, "provider": provider}),
     )
+    if not needs_confirmation:
+        hold_portal_for_ui()
     return job_id
 
 
@@ -347,6 +383,7 @@ def confirm_job(conn: sqlite3.Connection, job_id: int, *, actor: str | None = No
     )
     if cursor.rowcount:
         log_activity(conn, "job_confirmed", f"Job #{job_id} approved to run", actor=actor)
+        hold_portal_for_ui()
         return True
     return False
 
@@ -446,6 +483,7 @@ def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str | None = None
     )
     if cursor.rowcount:
         log_activity(conn, "job_retried", f"Job #{job_id} queued again", actor=actor)
+        hold_portal_for_ui()
         return True
     return False
 
@@ -682,6 +720,7 @@ def claim_next_job() -> dict | None:
             "batch_json": row["batch_json"] if "batch_json" in row.keys() else None,
             "collect_later": bool(row["collect_later"]) if "collect_later" in row.keys() else False,
             "promise_date": (row["promise_date"] or "") if "promise_date" in row.keys() else "",
+            "requested_by": (row["requested_by"] or "") if "requested_by" in row.keys() else "",
         }
 
 
@@ -1043,6 +1082,25 @@ def _apply_account_success(job: dict, result) -> None:
         )
 
 
+def _portal_plan_name(result) -> str:
+    """Plan name to keep: the My Subscribers term name (xN) wins over the details-page label."""
+    list_package = str((result.raw or {}).get("list_package") or "").strip()
+    if re.search(r"\sx(3|6|10|12)\b", list_package, re.I):
+        return list_package
+    return result.plan_name or ""
+
+
+def _bind_portal_plan(conn, connection_id: int, result) -> int | None:
+    raw = result.raw or {}
+    return billing.bind_portal_plan(
+        conn,
+        connection_id,
+        _portal_plan_name(result),
+        fallback_name=str(raw.get("list_package") or ""),
+        portal_amount=raw.get("renewal_amount"),
+    )
+
+
 def _apply_success(job: dict, result) -> None:
     if job["connection_id"] is None:
         _apply_account_success(job, result)
@@ -1076,7 +1134,21 @@ def _apply_success(job: dict, result) -> None:
 
         if job["action"] == "renew":
             raw = result.raw or {}
-            is_term = (job["provider"] or "").lower() == "railtel" and repo.connection_is_railtel_term(
+            is_railtel = (job["provider"] or "").lower() == "railtel"
+            if is_railtel:
+                # Bill at the plan the portal actually renewed, not a stale imported package.
+                _bind_portal_plan(conn, int(conn_row["id"]), result)
+                conn_row = conn.execute(
+                    "SELECT * FROM connections WHERE id = ?", (job["connection_id"],)
+                ).fetchone()
+                package_row = (
+                    conn.execute(
+                        "SELECT * FROM packages WHERE id = ?", (conn_row["package_id"],)
+                    ).fetchone()
+                    if conn_row["package_id"]
+                    else None
+                )
+            is_term = is_railtel and repo.connection_is_railtel_term(
                 conn, int(conn_row["id"])
             )
             xpath_sub = _real_date(parse_date(raw.get("subscription_expiry") or ""))
@@ -1088,7 +1160,8 @@ def _apply_success(job: dict, result) -> None:
                 job_id=job["id"], collect_later=unpaid_renew,
                 promise_date=job.get("promise_date") or "",
             )
-            billing.bind_portal_plan(conn, int(conn_row["id"]), result.plan_name)
+            if not is_railtel:
+                billing.bind_portal_plan(conn, int(conn_row["id"]), result.plan_name)
             new_expiry_s = new_expiry.strftime("%Y-%m-%d")
             term_exp_s = xpath_sub.strftime("%Y-%m-%d") if xpath_sub else None
             if is_term:
@@ -1186,7 +1259,7 @@ def _apply_success(job: dict, result) -> None:
                 summary = "Enabled — collect payment later"
 
         elif job["action"] == "subscribe":
-            billing.bind_portal_plan(conn, int(conn_row["id"]), result.plan_name)
+            _bind_portal_plan(conn, int(conn_row["id"]), result)
             conn.execute(
                 "UPDATE connections SET "
                 "expiry_date = COALESCE(?, expiry_date), "
@@ -1274,10 +1347,17 @@ def _apply_success(job: dict, result) -> None:
 
 
 def _auto_send_renewed_whatsapp(job: dict) -> None:
-    """Tell the customer their service is renewed, from the office WhatsApp."""
+    """Tell the customer their service is renewed, from the office WhatsApp.
+
+    Admin-started renew / later jobs wait on the WhatsApp Confirmation list
+    instead of sending from the laptop.
+    """
     if not job.get("customer_id"):
         return
-    from ..whatsapp_notify import queue_customer_message
+    from ..whatsapp_notify import hold_admin_renewed_confirm, queue_customer_message
+
+    if hold_admin_renewed_confirm(job):
+        return
 
     agent_id = None
     requested_by = (job.get("requested_by") or "").strip()
@@ -1479,6 +1559,18 @@ def _real_date(value):
     return value if value is not None and value.year >= 2000 else None
 
 
+def _portal_says_active(provider: str, raw: dict) -> bool:
+    """Whether the portal itself shows the box/account as running, beyond just a date."""
+    raw = raw or {}
+    if provider == "hathway":
+        tv = str(raw.get("hathway_tv_status") or "").strip().lower()
+        return not tv or tv.startswith("active")
+    if provider == "railtel":
+        return not raw.get("list_is_red")
+    status = str(raw.get("status") or "").strip().lower()
+    return not status or status.startswith("active")
+
+
 def _term_end_from_downtime(raw: dict):
     """Railtel cuts a lapsed term line at midnight, so it ended the day before "Down since"."""
     m = _DOWN_SINCE_RE.search(str((raw or {}).get("downtime") or ""))
@@ -1514,20 +1606,33 @@ def _apply_connection_status_update(
     card = card_number_from(conn_row["provider"], result.raw)
     link = link_state_from(conn_row["provider"], result.raw)
     list_package = str(raw.get("list_package") or "").strip()
-    bind_name = result.plan_name
-    if re.search(r"\sx(3|6|10|12)\b", list_package, re.I):
-        bind_name = list_package
-    billing.bind_portal_plan(conn, int(conn_row["id"]), bind_name)
+    bind_name = _portal_plan_name(result)
+    _bind_portal_plan(conn, int(conn_row["id"]), result)
     ott_note = None
     if (conn_row["provider"] or "").lower() == "ott":
         portal_acc = re.sub(r"\D", "", str((result.raw or {}).get("account_id") or ""))
         if portal_acc:
             ott_note = f"SmartPlay OTT acc {portal_acc}"
     exp_s = provider_expiry.strftime("%Y-%m-%d") if provider_expiry else None
-    is_railtel_term = (conn_row["provider"] or "").lower() == "railtel" and (
+    provider = (conn_row["provider"] or "").lower()
+    is_railtel_term = provider == "railtel" and (
         repo.connection_is_railtel_term(conn, int(conn_row["id"]))
         or bool(re.search(r"\sx(3|6|10|12)\b", f"{bind_name} {list_package}", re.I))
     )
+    prev_exp = _real_date(parse_date(
+        (conn_row["subscription_expiry"] if is_railtel_term else conn_row["expiry_date"]) or ""
+    ))
+    no_package = provider == "hathway" and not getattr(result, "simulated", False) and (
+        bool(raw.get("hathway_no_package")) or not (result.plan_name or "").strip()
+    )
+    if provider == "railtel" and not is_railtel_term and provider_expiry and prev_exp:
+        # My Subscribers can lag a renewal done here by a few minutes; keep the newer date.
+        if prev_exp > provider_expiry:
+            provider_expiry = prev_exp
+            exp_s = provider_expiry.strftime("%Y-%m-%d")
+    if no_package and prev_exp and prev_exp >= today():
+        provider_expiry = today() - timedelta(days=1)
+        exp_s = provider_expiry.strftime("%Y-%m-%d")
     if is_railtel_term:
         # Term end is Subscriber Details tr[4] only; result.expiry is the monthly cycle.
         exp_s = xpath_sub.strftime("%Y-%m-%d") if xpath_sub else None
@@ -1572,13 +1677,46 @@ def _apply_connection_status_update(
                 conn_row["id"],
             ),
         )
+    new_exp = xpath_sub if is_railtel_term else provider_expiry
+    # A term line's My Subscribers row turns red with the monthly cycle even while paid up.
+    portal_active = (is_railtel_term or _portal_says_active(provider, raw)) and not no_package
+    if (
+        new_exp
+        and new_exp >= today()
+        and portal_active
+        and (conn_row["status"] or "") in ("inactive", "suspended", "expired")
+    ):
+        conn.execute(
+            "UPDATE connections SET status = 'active', updated_at = ? WHERE id = ?",
+            (stamp, conn_row["id"]),
+        )
     repo.sync_customer_account_status(conn, int(conn_row["customer_id"]))
-    no_package = (conn_row["provider"] or "").lower() == "hathway" and not getattr(
-        result, "simulated", False
-    ) and (bool(raw.get("hathway_no_package")) or not (result.plan_name or "").strip())
+    renewed_outside = bool(new_exp and portal_active and (prev_exp is None or new_exp > prev_exp))
     if no_package:
         summary = "Hathway plan has expired — no package on this box."
         result.message = summary
+    elif renewed_outside:
+        summary = (
+            f"Renewed on the portal — expiry updated to {new_exp.strftime('%d %b %Y')}"
+            + (f" (was {prev_exp.strftime('%d %b %Y')})" if prev_exp else "")
+        )
+        log_activity(
+            conn,
+            "portal_renewal_detected",
+            summary,
+            customer_id=int(conn_row["customer_id"]),
+            connection_id=int(conn_row["id"]),
+            meta_json=json.dumps({
+                "previous_expiry": prev_exp.isoformat() if prev_exp else "",
+                "portal_expiry": new_exp.isoformat(),
+                "plan": bind_name,
+            }),
+        )
+        follow_note = _maybe_followup_outside_renewal(
+            conn, conn_row, new_exp=new_exp, parent_job_id=parent_job_id
+        )
+        if follow_note:
+            summary = f"{summary} — {follow_note}"
     elif is_railtel_term:
         summary = (
             f"Status synced — term ends {xpath_sub.strftime('%d %b %Y')}"
@@ -1612,6 +1750,119 @@ def _apply_connection_status_update(
             ),
         )
     return summary
+
+
+
+def _maybe_followup_outside_renewal(
+    conn: sqlite3.Connection,
+    conn_row: sqlite3.Row,
+    *,
+    new_exp: date,
+    parent_job_id: int | None = None,
+) -> str:
+    """If expiry grew on the portal without a platform renew/payment, put them on follow-up.
+
+    Returns a short note for the status summary, or "" when nothing was billed.
+    """
+    if billing.free_reason_of(conn_row):
+        return ""
+    cid = int(conn_row["id"])
+    customer_id = int(conn_row["customer_id"])
+    since = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
+
+    # Platform already renewed this box recently — bill already exists.
+    recent_job = conn.execute(
+        "SELECT id FROM upstream_jobs WHERE connection_id = ? AND action = 'renew' "
+        "AND status = 'done' AND completed_at >= ? ORDER BY id DESC LIMIT 1",
+        (cid, since),
+    ).fetchone()
+    if recent_job:
+        return ""
+
+    open_follow = conn.execute(
+        "SELECT id FROM bills WHERE connection_id = ? AND collect_later = 1 "
+        "AND followup_kind != 'manual' AND status IN ('pending', 'partial') "
+        "ORDER BY id DESC LIMIT 1",
+        (cid,),
+    ).fetchone()
+    if open_follow:
+        return ""
+
+    recent_pay = conn.execute(
+        "SELECT id FROM payments WHERE customer_id = ? AND paid_at >= ? "
+        f"AND {repo.NOT_ADJUSTMENT} ORDER BY id DESC LIMIT 1",
+        (customer_id, since),
+    ).fetchone()
+    if recent_pay:
+        return ""
+
+    package = None
+    if conn_row["package_id"]:
+        package = conn.execute(
+            "SELECT * FROM packages WHERE id = ?", (int(conn_row["package_id"]),)
+        ).fetchone()
+    try:
+        bill_id, _start, _end = billing.bill_for_renewal(
+            conn,
+            conn_row,
+            package,
+            provider_expiry=new_exp,
+            job_id=int(parent_job_id) if parent_job_id else None,
+            collect_later=True,
+            outside_portal=True,
+        )
+    except Exception:
+        log.exception("Could not bill outside portal renew for connection %s", cid)
+        return ""
+    billing.reconcile_customer(conn, customer_id)
+    bill = conn.execute(
+        "SELECT total_paise, paid_paise FROM bills WHERE id = ?", (bill_id,)
+    ).fetchone()
+    due_paise = max(0, int(bill["total_paise"] or 0) - int(bill["paid_paise"] or 0)) if bill else 0
+    log_activity(
+        conn,
+        "collect_later",
+        f"Outside portal renew — To collect ₹{due_paise / 100:.0f} (bill #{bill_id})",
+        customer_id=customer_id,
+        connection_id=cid,
+        meta_json=json.dumps({
+            "bill_id": bill_id,
+            "portal_expiry": new_exp.isoformat(),
+            "due_paise": due_paise,
+        }),
+    )
+    if due_paise > 0:
+        _pending_outside_renew_wa.append({
+            "customer_id": customer_id,
+            "connection_id": cid,
+            "provider": (conn_row["provider"] or ""),
+        })
+    due_note = f"₹{due_paise / 100:.0f}" if due_paise else "payment"
+    return f"To collect {due_note} — enter payment (bill #{bill_id})"
+
+
+def _flush_outside_renew_whatsapp() -> None:
+    """Send payment-reminder WhatsApps queued during status apply (after commit)."""
+    pending = list(_pending_outside_renew_wa)
+    _pending_outside_renew_wa.clear()
+    if not pending:
+        return
+    from ..whatsapp_notify import queue_customer_message
+
+    for item in pending:
+        try:
+            queue_customer_message(
+                customer_id=int(item["customer_id"]),
+                kind="reminder",
+                connection_id=item.get("connection_id"),
+                provider=item.get("provider") or "",
+            )
+        except Exception:  # noqa: BLE001
+            log.exception(
+                "Outside-renew payment WhatsApp failed for customer %s",
+                item.get("customer_id"),
+            )
+
 
 
 def _apply_status_batch_success(job: dict, batch_result) -> None:
@@ -1659,6 +1910,7 @@ def _apply_status_batch_success(job: dict, batch_result) -> None:
             f"({job['provider']}, job #{job['id']})",
             meta_json=json.dumps({"job_id": job["id"], **payload}),
         )
+    _flush_outside_renew_whatsapp()
 
 
 def _execute_status_batch(job: dict) -> None:
@@ -1695,8 +1947,25 @@ def _execute_status_batch(job: dict) -> None:
 
 def execute_job(job: dict) -> None:
     """Run one claimed job. The provider call happens outside any transaction."""
+    _execute_job(job)
+    if job.get("action") in ("online", "status_batch"):
+        try:
+            from ..offline_analyzer import on_job_finished as offline_scan_step
+
+            offline_scan_step(int(job["id"]))
+        except Exception:  # noqa: BLE001 - worker must never die
+            log.exception("Offline scan step after job %s failed", job["id"])
+
+
+def _execute_job(job: dict) -> None:
     if job.get("action") == "status_batch":
         _execute_status_batch(job)
+        try:
+            from ..line_check import on_job_finished
+
+            on_job_finished(int(job["id"]))
+        except Exception:  # noqa: BLE001 - worker must never die
+            log.exception("Line check after batch job %s failed", job["id"])
         return
     if (
         (job.get("provider") or "").lower() == "railtel"
@@ -1733,7 +2002,8 @@ def execute_job(job: dict) -> None:
     if result.ok:
         try:
             _apply_success(job, result)
-            if job.get("action") == "renew" and not result.simulated:
+            _flush_outside_renew_whatsapp()
+            if job.get("action") in ("renew", "activate") and not result.simulated:
                 _auto_send_renewed_whatsapp(job)
             if (
                 (job.get("provider") or "").lower() == "railtel"
@@ -1743,6 +2013,7 @@ def execute_job(job: dict) -> None:
             ):
                 _auto_send_railtel_invoice_whatsapp(job, result)
         except Exception as exc:  # noqa: BLE001
+            _pending_outside_renew_wa.clear()
             log.exception("Failed to apply job %s result", job["id"])
             _finish_failure(job, f"Provider action succeeded but saving it failed: {exc}")
     else:
@@ -1808,6 +2079,11 @@ def _worker_loop() -> None:
             close_finished_sweeps()
         except Exception:  # noqa: BLE001
             log.exception("Sweep bookkeeping failed")
+
+        quiet_for = _portal_quiet_remaining()
+        if quiet_for > 0:
+            _stop_event.wait(quiet_for)
+            continue
 
         try:
             job = claim_next_job()

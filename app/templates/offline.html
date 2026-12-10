@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+{% set active = "offline" %}
+{% block title %}Offline AI analyzer · VK Platform{% endblock %}
+
+{% block content %}
+{% set snap = report.snapshot %}
+<div class="page-head">
+  <div>
+    <h1>Offline AI analyzer</h1>
+    <div class="subtle">
+      Paid-up Railtel customers who are offline, since when, and the likely reason — worked out by
+      comparing when each line went down with the neighbours and earlier online lists.
+    </div>
+  </div>
+  <div class="page-actions">
+    <form method="post" action="/offline/scan">
+      <button class="btn btn-primary" type="submit" {% if scan and scan.running %}disabled{% endif %}>
+        {% if scan and scan.running %}Scanning…{% else %}Scan now{% endif %}
+      </button>
+    </form>
+  </div>
+</div>
+
+<div class="card offline-status">
+  {% if scan and scan.running %}
+    <strong>Scan running.</strong>
+    {% if scan.status == 'online' %}
+      Fetching the Railtel online list…
+    {% else %}
+      {{ scan.offline_count }} paid-up line(s) offline — checking when each went down
+      ({{ scan.chunks_done or 0 }} of {{ scan.chunks_total or 0 }} batches of 10 done). Renewals still run in between.
+    {% endif %}
+    <span class="subtle">This page refreshes by itself.</span>
+  {% elif scan and scan.status == 'failed' %}
+    <span class="badge badge-bad">Last scan failed</span> {{ scan.error }}
+  {% endif %}
+  {% if snap %}
+    <div class="subtle">
+      Online list from {{ snap.fetched_at|nice_datetime }} ({{ report.snapshot_age }} ago) ·
+      {{ snap.online_count }} online · {{ report.rows|length }} paid-up offline
+      {% if scan and scan.status == 'done' and scan.finished_at %}· offline times checked {{ scan.finished_at|nice_datetime }}{% endif %}
+    </div>
+    {% if report.snapshot_old and not (scan and scan.running) %}
+      <div class="flash flash-warn" style="margin-top:8px">This list is old. Press <strong>Scan now</strong> for the current picture.</div>
+    {% endif %}
+  {% else %}
+    <div class="empty">No Railtel online list yet. Press <strong>Scan now</strong>.</div>
+  {% endif %}
+</div>
+
+{% if snap %}
+<div class="offline-chips">
+  <a class="chip {% if not verdict %}on{% endif %}" href="/offline">All <b>{{ report.rows|length }}</b></a>
+  {% for key, v in verdicts.items() %}
+    {% if report.counts[key] %}
+    <a class="chip chip-{{ v.tone }} {% if verdict == key %}on{% endif %}" href="/offline?verdict={{ key }}">
+      {{ v.label }} <b>{{ report.counts[key] }}</b></a>
+    {% endif %}
+  {% endfor %}
+  <a class="chip" href="/offline?format=csv{% if verdict %}&verdict={{ verdict }}{% endif %}">Download CSV</a>
+</div>
+
+<div class="card">
+  {% if rows %}
+  <form class="offline-log" method="post" action="/offline/complaints">
+    <input type="hidden" name="next" value="/offline{% if verdict %}?verdict={{ verdict }}{% endif %}">
+    <div class="offline-copy-head">
+      <strong>Log one complaint for selected customers</strong>
+      <button type="button" class="btn" data-offline-all>Select all</button>
+    </div>
+    {% if area_complaint %}
+    <p class="flash flash-warn" style="margin:0 0 10px">
+      Complaint <a href="/complaints#complaint-{{ area_complaint.id }}">#{{ area_complaint.id }}</a>
+      already covers {{ area_complaint.count }} of these customers
+      ({{ area_complaint.title }}). Close that one when the area is back.
+    </p>
+    {% endif %}
+    <p class="subtle" style="margin:0 0 8px">
+      Tagged customers get the same WhatsApp as a normal complaint when you assign a technician,
+      and all of them get the resolution message when you close that one complaint.
+    </p>
+    <div class="offline-log-list">
+      {% for r in rows %}
+      <label>
+        <input type="checkbox" name="customer_ids" value="{{ r.customer_id }}"
+               {% if not open_complaints.get(r.customer_id) %}checked{% endif %}>
+        <span>
+          <span class="mono">{{ r.upstream_id }}</span>
+          {{ r.customer_name or '—' }}
+          {% if open_complaints.get(r.customer_id) %}
+          <a class="badge badge-warn badge-link" href="/complaints#complaint-{{ open_complaints[r.customer_id] }}">already open</a>
+          {% endif %}
+        </span>
+      </label>
+      {% endfor %}
+    </div>
+    <div class="offline-log-actions">
+      <div class="field">
+        <label>Problem</label>
+        <select name="category">
+          {% for code, label in complaint_types %}
+          <option value="{{ code }}" {% if code == default_category %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label>Assign to</label>
+        <select name="assigned_agent_id">
+          <option value="">— assign later —</option>
+          {% for a in agents %}
+          <option value="{{ a.id }}">{{ a.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field" style="flex:1 1 12rem">
+        <label>Details</label>
+        <input type="text" name="details" placeholder="Area power cut / feeder — from Offline analyzer">
+      </div>
+      <button class="btn btn-primary" type="submit">Log complaint</button>
+    </div>
+  </form>
+  <div class="offline-copy">
+    <div class="offline-copy-head">
+      <strong>Railtel IDs and names</strong>
+      <button type="button" class="btn" data-offline-copy>Copy list</button>
+    </div>
+    <textarea class="offline-copy-text" id="offline-copy-text" readonly rows="{{ rows|length }}">{{ copy_list }}</textarea>
+  </div>
+  <div class="table-wrap">
+    <table class="table-compact offline-table">
+      <thead>
+        <tr><th>Customer ID</th><th>Customer</th><th>Offline since</th><th>Prediction</th><th>Why</th></tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr class="offline-{{ r.tone }}">
+          <td>
+            <a href="/customers/{{ r.customer_id }}"><strong>#{{ r.customer_id }}</strong></a>
+            <div class="subtle mono">{{ r.upstream_id }}</div>
+          </td>
+          <td>
+            <a href="/customers/{{ r.customer_id }}">{{ r.customer_name or '—' }}</a>
+            {% if r.customer_phone %}<div class="subtle"><a href="tel:{{ r.customer_phone }}">{{ r.customer_phone }}</a></div>{% endif %}
+            {% if open_complaints.get(r.customer_id) %}
+              <a class="badge badge-warn badge-link" href="/complaints#complaint-{{ open_complaints[r.customer_id] }}">Complaint open</a>
+            {% endif %}
+          </td>
+          <td class="nowrap">
+            {% if r.off_since %}
+              <strong>{{ r.off_since.strftime('%d %b, %I:%M %p') }}</strong>
+              <div class="subtle">{{ r.off_for }}</div>
+            {% else %}
+              <span class="subtle">Not known</span>
+              {% if r.last_seen %}<div class="subtle">Last seen {{ r.last_seen.strftime('%d %b, %I:%M %p') }}</div>{% endif %}
+            {% endif %}
+          </td>
+          <td>
+            <span class="offline-verdict offline-verdict-{{ r.tone }}">{{ r.verdict_label }}</span>
+            <div class="subtle">{{ r.confidence }} confidence</div>
+            {% if r.line_name %}<div class="subtle">Line: {{ r.line_name }}</div>{% endif %}
+          </td>
+          <td class="offline-why">{{ r.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">No paid-up Railtel customer is offline{% if verdict %} in this group{% endif %}.</div>
+  {% endif %}
+</div>
+
+{% if report.back_online %}
+<details class="card">
+  <summary><strong>Back online since the list</strong> ({{ report.back_online|length }})</summary>
+  <ul class="offline-mini">
+    {% for r in report.back_online %}
+    <li><a href="/customers/{{ r.customer_id }}">#{{ r.customer_id }} {{ r.customer_name }}</a>
+      <span class="subtle mono">{{ r.upstream_id }}</span>
+      {% if r.back_since %}<span class="subtle">· up since {{ r.back_since.strftime('%d %b, %I:%M %p') }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+
+{% if report.expired %}
+<details class="card">
+  <summary><strong>Offline because the plan expired</strong> ({{ report.expired|length }}) — not a fault</summary>
+  <ul class="offline-mini">
+    {% for r in report.expired %}
+    <li><a href="/customers/{{ r.customer_id }}">#{{ r.customer_id }} {{ r.customer_name }}</a>
+      <span class="subtle mono">{{ r.upstream_id }}</span>
+      <span class="subtle">· expired {{ r.effective_expiry|nice_date }}</span></li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+
+<div class="card subtle offline-how">
+  <strong>How the prediction works.</strong>
+  Customers who went offline within 15 minutes of each other share a fault: a few together means a
+  cable break (exactly where, if they are on a <a href="/lines">Cable line</a>); many together, or on
+  different lines, means a power cut or main feeder fault. A customer who went offline alone is at
+  their own house: at night, for over a day, or often missing from earlier lists means they switch the
+  ONT off; otherwise a power cut at home or an unplugged ONT. Every scan adds to the history, so the
+  “often switched off” signal gets better over time.
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+{% if scan and scan.running %}
+<script>setTimeout(function () { location.reload(); }, 20000);</script>
+{% endif %}
+{% if rows %}
+<script>
+(function () {
+  var btn = document.querySelector("[data-offline-copy]");
+  var ta = document.getElementById("offline-copy-text");
+  if (btn && ta) {
+    function copied() {
+      btn.textContent = "Copied";
+      setTimeout(function () { btn.textContent = "Copy list"; }, 1600);
+    }
+    function fallback() {
+      ta.focus();
+      ta.select();
+      try { document.execCommand("copy"); copied(); } catch (e) {}
+    }
+    btn.addEventListener("click", function () {
+      var text = ta.value || "";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(copied).catch(fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+  var all = document.querySelector("[data-offline-all]");
+  if (all) {
+    all.addEventListener("click", function () {
+      var boxes = document.querySelectorAll(".offline-log input[name='customer_ids']");
+      var every = true;
+      boxes.forEach(function (b) { if (!b.checked) every = false; });
+      boxes.forEach(function (b) { b.checked = !every; });
+      all.textContent = every ? "Select all" : "Clear all";
+    });
+  }
+})();
+</script>
+{% endif %}
+{% endblock %}

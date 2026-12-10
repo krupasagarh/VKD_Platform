@@ -7,6 +7,9 @@
   <div>
     <h1>Dashboard</h1>
     <div class="subtle">
+      {% if lookup_collect %}
+      Search by name or phone to collect cash. There is no customer list.
+      {% else %}
       {{ stats.customers_total }} customers ·
       {{ stats.connections_active }} of {{ stats.connections_total }} connections active
       {% for p in stats.by_provider %}
@@ -14,9 +17,19 @@
         · {{ provider_labels.get(p.provider, p.provider) }}: {{ p.n }}
         {% endif %}
       {% endfor %}
+      {% endif %}
     </div>
   </div>
   <div class="spacer"></div>
+  {% if lookup_collect %}
+  <form class="filters" method="get" action="/customers">
+    <div class="field" style="min-width:240px">
+      <label>Collect cash</label>
+      <input type="search" name="q" placeholder="Name or phone">
+    </div>
+    <button class="btn btn-primary" type="submit">Find</button>
+  </form>
+  {% endif %}
   {% if can('bills') %}
   <form method="post" action="/bills/run-checker">
     <button class="btn" type="submit" title="Create bills for connections whose paid period has ended">
@@ -38,11 +51,13 @@
   <div class="dash-section-title">Money</div>
   <div class="dash-group">
     <div class="stats">
+      {% if not lookup_collect %}
       <div class="stat {% if stats.outstanding_paise > 0 %}bad{% endif %}">
         <div class="label">Outstanding</div>
         <div class="value">₹{{ stats.outstanding_paise|rupees }}</div>
         <div class="hint">{{ stats.open_bills }} open bill(s)</div>
       </div>
+      {% endif %}
       <div class="stat good">
         <div class="label">Collected today</div>
         <div class="value"><a href="/payments?from={{ stats.today }}&to={{ stats.today }}">₹{{ stats.collected_today_paise|rupees }}</a></div>
@@ -51,7 +66,7 @@
           · cash / UPI / cheque
         </div>
       </div>
-      {% if can('payments') %}
+      {% if can('payments') and not lookup_collect %}
       <button type="button" class="stat stat-btn {% if fu.count %}warn{% endif %}" data-dash="followup" aria-expanded="false">
         <div class="label">Follow-up</div>
         <div class="value">{{ fu.count }}</div>
@@ -59,7 +74,7 @@
       </button>
       {% endif %}
     </div>
-    {% if can('payments') %}
+    {% if can('payments') and not lookup_collect %}
     <div class="card dash-panel" data-dash-panel="followup" hidden>
       <div class="dash-panel-head">
         <strong>Follow-up</strong>
@@ -95,6 +110,7 @@
   </div>
 </div>
 
+{% if not lookup_collect %}
 <div class="dash-section">
   <div class="dash-section-title">Connections</div>
   <div class="dash-group">
@@ -328,6 +344,7 @@
     {% endif %}
   </div>
 </div>
+{% endif %}
 
 <div class="dash-section">
   <div class="dash-section-title">Operations</div>
@@ -355,7 +372,7 @@
         <div class="hint">{% if stats.complaints_fixed_today %}{{ stats.complaints_fixed_today }} fixed today{% else %}open{% endif %}</div>
       </button>
       {% endif %}
-      {% if can('payments') or can('agents') %}
+      {% if is_admin %}
       <button type="button" class="stat stat-btn {% if fld.seen %}good{% endif %}" data-dash="field" aria-expanded="false">
         <div class="label">Field agents</div>
         <div class="value">₹{{ fld.collected_paise|rupees }}</div>
@@ -413,7 +430,7 @@
   </div>
   {% endif %}
 
-  {% if can('payments') or can('agents') %}
+  {% if is_admin %}
   <div class="card dash-panel" data-dash-panel="field" hidden>
     <div class="dash-panel-head">
       <strong>Field agents</strong>
@@ -555,6 +572,7 @@
 {% endif %}
 
 <div class="grid-2">
+  {% if not lookup_collect %}
   <div class="card">
     <div class="card-head"><h2>Renewals due</h2><div class="spacer"></div>
       <a class="btn btn-small" href="/customers?view=expiring">All</a></div>
@@ -592,6 +610,7 @@
     </div>
     {% else %}<div class="empty">Nothing expiring in the next {{ stats.expiring_soon_days }} days.</div>{% endif %}
   </div>
+  {% endif %}
 
   <div class="card">
     <div class="card-head"><h2>Recent activity</h2><div class="spacer"></div>

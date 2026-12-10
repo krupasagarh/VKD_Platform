@@ -13,7 +13,8 @@
     </h1>
     {% if everyone %}
     <div class="subtle">
-      {% if a.field_duty_on %}Field login {{ a.field_duty_at }}
+      {% if a.idle %}Inactive from {{ a.idle_label }} · Field login off
+      {% elif a.field_duty_on %}Field login {{ a.field_duty_at }}
       {% elif a.last_at %}Last seen {{ a.last_at }}
         {% if a.last_source %} · {{ source_labels.get(a.last_source, a.last_source) }}{% endif %}
       {% else %}No field login yet today{% endif %}
@@ -22,12 +23,21 @@
   </div>
   <div class="spacer"></div>
   {% if everyone and a.maps_dir %}
-  <a class="btn btn-primary" href="{{ a.maps_dir }}" target="_blank" rel="noopener">Open in Google Maps</a>
+  <a class="btn btn-primary" href="{{ a.maps_dir }}" target="_blank" rel="noopener">{% if a.gps_live %}Live location{% elif a.last_at %}Last GPS {{ a.last_at[:10] }}{% else %}Open in Google Maps{% endif %}</a>
   {% endif %}
   <a class="btn" href="/settlements/new?agent_id={{ a.id }}">+ Settlement</a>
   <a class="btn" href="/settlements?agent_id={{ a.id }}&from={{ day }}&to={{ day }}">Settlements</a>
   <a class="btn" href="/field?day={{ day }}">← All agents</a>
 </div>
+
+{% if everyone and a.idle %}
+<div class="flash flash-warn field-idle-alert">
+  <strong>{{ a.name }} is inactive from {{ a.idle_label }}</strong>
+  Field login is off. Last seen
+  {% if a.last_activity_at %}{{ a.last_activity_at|nice_datetime }}{% else %}more than 3 hours ago{% endif %}.
+  They must turn Field login on again to collect or be tracked.
+</div>
+{% endif %}
 
 <form class="filters" method="get" action="/field/{{ a.id }}">
   <div class="field">
@@ -88,7 +98,9 @@
         <td>{{ p.mode }}</td>
         <td class="num">₹{{ p.amount_paise|rupees }}</td>
         <td>
-          {% if everyone and p.customer_lat and p.customer_lng %}
+          {% if everyone and p.visit_maps %}
+          <a class="btn btn-small" target="_blank" rel="noopener" href="{{ p.visit_maps }}">Collected here</a>
+          {% elif everyone and p.customer_lat and p.customer_lng %}
           <a class="btn btn-small" target="_blank" rel="noopener"
              href="https://www.google.com/maps/dir/?api=1&destination={{ p.customer_lat }},{{ p.customer_lng }}">House</a>
           {% endif %}
@@ -124,7 +136,11 @@
           {% if c.last_note and c.status != 'fixed' %}<div class="subtle">{{ c.last_note }}</div>{% endif %}
         </td>
         <td><a href="/customers/{{ c.customer_id }}">{{ c.customer_name }}</a></td>
-        <td class="subtle">{{ c.resolved_at or c.updated_at }}</td>
+        <td class="subtle">{{ c.resolved_at or c.updated_at }}
+          {% if everyone and c.visit_maps %}
+          <div><a class="btn btn-small" target="_blank" rel="noopener" href="{{ c.visit_maps }}">Fixed here</a></div>
+          {% endif %}
+        </td>
       </tr>
     {% endfor %}
     </tbody>

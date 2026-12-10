@@ -160,6 +160,7 @@ def payments_csv(rows) -> Response:
             p["customer_name"] or "",
             p["customer_code"] or "",
             p["paid_at"] or "",
+            (p["pay_provider"] if "pay_provider" in p.keys() else "") or "",
             p["mode"] or "",
             p["collected_by"] or "",
             p["reference"] or "",
@@ -167,7 +168,7 @@ def payments_csv(rows) -> Response:
         ])
     return csv_response(
         "payments.csv",
-        ["Receipt", "Customer", "Code", "When", "Mode", "By", "Reference", "Amount"],
+        ["Receipt", "Customer", "Code", "When", "Provider", "Mode", "By", "Reference", "Amount"],
         data,
     )
 
@@ -309,15 +310,19 @@ def complaints_csv(rows) -> Response:
             c["id"],
             c["customer_name"] or "",
             c["title"] or "",
+            repo.COMPLAINT_GROUP_LABELS.get((c["category"] or "").split("_")[0], ""),
             c["status"] or "",
             c["agent_name"] or "",
             c["created_at"] or "",
             c["updated_at"] or "",
             c["details"] or "",
+            repo.COMPLAINT_FIX_LABELS.get(c["resolution_category"] or "", ""),
+            c["resolution"] or "",
         ])
     return csv_response(
         "complaints.csv",
-        ["Id", "Customer", "Title", "Status", "Assigned", "Created", "Updated", "Details"],
+        ["Id", "Customer", "Title", "Type", "Status", "Assigned", "Created", "Updated", "Details",
+         "Fixed as", "Resolution"],
         data,
     )
 

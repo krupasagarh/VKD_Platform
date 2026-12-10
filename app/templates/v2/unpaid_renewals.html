@@ -15,20 +15,17 @@
       </div>
     </div>
   </div>
+  {% if can('payments') %}
   <div class="v2-header-actions">
-    {% if can('payments') %}
     <a class="v2-pill-btn" href="/payments/follow-up?kind=renew&period={{ period }}">Desktop table</a>
-    {% endif %}
   </div>
+  {% endif %}
 </header>
 {% endblock %}
 
 {% block content %}
 <p class="v2-page-note">
-  Portal renewals done but payment not recorded yet.
-  {% if can('payments') %}
-  Use <strong>Mark collected</strong> when you already took the money.
-  {% endif %}
+  Portal renewals done but payment not recorded yet. Tap a name to collect.
 </p>
 
 <div class="v2-chips">
@@ -40,23 +37,15 @@
      class="v2-chip {% if period == 'all' %}on{% endif %}">All open</a>
 </div>
 
-<form class="v2-filters" method="get" action="/v2/unpaid-renewals">
-  <input type="hidden" name="period" value="{{ period }}">
-  <label class="v2-filter-field">
-    <span>Provider</span>
-    {% if fixed_provider %}
-    <input type="hidden" name="provider" value="{{ fixed_provider }}">
-    <span class="v2-filter-note">{{ provider_labels.get(fixed_provider, fixed_provider)|capitalize }} only</span>
-    {% else %}
-    <select name="provider" onchange="this.form.submit()">
-      <option value="">Any provider</option>
-      {% for p in providers %}
-      <option value="{{ p }}" {% if provider == p %}selected{% endif %}>{{ provider_labels.get(p, p) }}</option>
-      {% endfor %}
-    </select>
-    {% endif %}
-  </label>
-</form>
+{% if not fixed_provider %}
+<div class="v2-chips">
+  <a href="/v2/unpaid-renewals?period={{ period }}" class="v2-chip {% if not provider %}on{% endif %}">All services</a>
+  {% for p in providers %}
+  <a href="/v2/unpaid-renewals?period={{ period }}&provider={{ p }}"
+     class="v2-chip {% if provider == p %}on{% endif %}">{{ provider_labels.get(p, p) }}</a>
+  {% endfor %}
+</div>
+{% endif %}
 
 {% if grouped %}
 <div class="v2-feed">

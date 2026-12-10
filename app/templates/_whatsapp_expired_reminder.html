@@ -1,6 +1,6 @@
 {% from "_whatsapp_link.html" import whatsapp_link %}
-{% macro whatsapp_expired_reminder(name, phone, provider, providers_csv=None, compact=false, customer_id=None, connection_id=None) %}
-{% set url = whatsapp_expired_url(name, phone, provider, providers_csv) %}
+{% macro whatsapp_expired_reminder(name, phone, provider, providers_csv=None, compact=false, customer_id=None, connection_id=None, expiry=None) %}
+{% set url = whatsapp_expired_url(name, phone, provider, providers_csv, expiry) %}
 {% if url and wa_auto_send and customer_id %}
 <form class="v2-inline-form" method="post" action="/customers/{{ customer_id }}/whatsapp/send"
       onsubmit="this.next.value = location.pathname + location.search; this.querySelector('button').disabled = true;">

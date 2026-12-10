@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% set active = "lines" %}
+{% block title %}Cable lines · VK Platform{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Cable lines</h1>
+    <div class="subtle">
+      Put customers and junction boxes in the order the cable runs. When a Railtel customer
+      reports a red light, the platform checks their neighbours and tells the technician where the break is.
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>New line</h2></div>
+  <form method="post" action="/lines">
+    <div class="form-grid">
+      <div class="field"><label>Line name *</label><input type="text" name="name" required placeholder="Kote line 1"></div>
+      <div class="field"><label>Area</label><input type="text" name="area" placeholder="Kote"></div>
+      <div class="field"><label>Starts from</label><input type="text" name="notes" placeholder="Node near bus stand, splitter 1:8"></div>
+    </div>
+    <div style="margin-top:12px"><button class="btn btn-primary" type="submit">Create line</button></div>
+  </form>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>Lines</h2></div>
+  {% if lines %}
+  <div class="table-wrap">
+    <table class="table-compact">
+      <thead><tr><th>Line</th><th>Area</th><th>Customers</th><th>Junctions</th><th>Starts from</th></tr></thead>
+      <tbody>
+        {% for l in lines %}
+        <tr>
+          <td><a href="/lines/{{ l.id }}"><strong>{{ l.name }}</strong></a></td>
+          <td>{{ l.area or '—' }}</td>
+          <td class="num">{{ l.customers }}</td>
+          <td class="num">{{ l.junctions }}</td>
+          <td class="subtle">{{ l.notes or '' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">No lines yet. Create the first one above.</div>
+  {% endif %}
+</div>
+{% endblock %}

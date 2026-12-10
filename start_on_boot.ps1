@@ -50,6 +50,18 @@ if (-not (Test-PortOpen 8800)) {
     Write-BootLog "skip app: :8800 already listening"
 }
 
+# Hathway demo (port 8801) — used by demo.tipturbroadband.in and optional vkdigital switch.
+$DemoDb = Join-Path $Root "data\vk_platform_demo.db"
+if ((Test-Path $DemoDb) -and -not (Test-PortOpen 8801)) {
+    Write-BootLog "starting VK Demo on :8801"
+    $demoLog = Join-Path $LogDir "app-8801.log"
+    $demoCmd = "`"`"$Python`" run_demo.py >> `"$demoLog`" 2>&1`""
+    Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", $demoCmd) `
+        -WorkingDirectory $Root -WindowStyle Hidden
+} elseif (Test-PortOpen 8801) {
+    Write-BootLog "skip demo: :8801 already listening"
+}
+
 if (-not $Cloudflared) {
     Write-BootLog "ERROR: cloudflared.exe not found"
     exit 1

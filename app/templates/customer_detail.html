@@ -73,11 +73,10 @@
     <div class="cd-head-id">
       <h1 class="cd-name">{{ customer.name }}</h1>
       <div class="cd-chips-row">
-        {% if customer.code and not ns.code_dup %}<span class="badge">{{ customer.code }}</span>{% endif %}
         {% if customer.status == 'active' %}
-          <span class="badge badge-ok">Active</span>
+          <span class="badge badge-ok" title="Local account in VK Platform is active">Active</span>
         {% else %}
-          <span class="badge badge-warn" title="Local account status in VK Platform — not the Railtel line up/down status">{{ customer.status|capitalize }}</span>
+          <span class="badge badge-warn" title="Local account status in VK Platform — not the provider line up/down status">{{ customer.status|capitalize }}</span>
         {% endif %}
         {% if customer.assigned_agent_id %}
           <span class="badge badge-warn" title="Collector override — not area-based">{{ customer.assigned_agent_name or ('agent #' ~ customer.assigned_agent_id) }}</span>
@@ -109,8 +108,8 @@
       {% endif %}
       {% if can('customer_whatsapp') and customer.phone %}
         {% set wa_provider = connections[0].provider if connections|length == 1 else none %}
-        <span class="cd-wa-desk">{{ whatsapp_menu(customer.name, customer.phone, wa_provider, customer.providers, compact=false, customer_id=customer.id) }}</span>
-        <span class="cd-wa-mob">{{ whatsapp_menu(customer.name, customer.phone, wa_provider, customer.providers, compact=true, customer_id=customer.id) }}</span>
+        <span class="cd-wa-desk">{{ whatsapp_menu(customer.name, customer.phone, wa_provider, customer.providers, compact=false, customer_id=customer.id, expiry=cover_expiry) }}</span>
+        <span class="cd-wa-mob">{{ whatsapp_menu(customer.name, customer.phone, wa_provider, customer.providers, compact=true, customer_id=customer.id, expiry=cover_expiry) }}</span>
       {% endif %}
       <details class="cd-overflow">
         <summary aria-label="More actions">⋯</summary>
@@ -119,6 +118,9 @@
           <form method="post" action="/customers/{{ customer.id }}/check-all">
             <button class="cd-overflow-btn" type="submit">Refresh status</button>
           </form>
+          {% endif %}
+          {% if is_admin %}
+          <a href="/customers/{{ customer.id }}/estimate">Prepare invoice / bill</a>
           {% endif %}
           {% if can('customers_edit') %}
           <button type="button" data-open="edit-customer">Edit details</button>
@@ -185,14 +187,26 @@
   <a class="cd-kpi-wa" href="{{ wa_balance }}" target="_blank" rel="noopener"
      title="Send balance reminder on WhatsApp" aria-label="Send balance reminder on WhatsApp">{{ wa_icon(16) }}</a>
   {% endif %}
-  <button type="button" class="cd-kpi {% if ledger.net_due_paise > 0 %}is-due{% else %}is-paid{% endif %}" data-goto-tab="statement">
-    <div class="label">Net due</div>
-    {% if ledger.net_due_paise > 0 %}
-    <div class="value">₹{{ ledger.net_due_paise|rupees }}</div>
-    <div class="hint">outst. ₹{{ ledger.outstanding_paise|rupees }}{% if ledger.credit_paise %} · adv. ₹{{ ledger.credit_paise|rupees }}{% endif %}</div>
+  {% set show_due = ledger.net_due_paise if ledger.net_due_paise > 0 else (ledger.outside_renew_due_paise or 0) %}
+  <button type="button" class="cd-kpi {% if show_due > 0 %}is-due{% elif ledger.net_due_paise < 0 %}is-advance{% else %}is-paid{% endif %}" data-goto-tab="statement">
+    {% if show_due > 0 %}
+    <div class="label">To collect</div>
+    <div class="value">₹{{ show_due|rupees }}</div>
+    <div class="hint">
+      {% if ledger.outside_renew_due_paise %}
+      portal renew · enter payment
+      {% else %}
+      outst. ₹{{ ledger.outstanding_paise|rupees }}{% if ledger.credit_paise %} · adv. ₹{{ ledger.credit_paise|rupees }}{% endif %}
+      {% endif %}
+    </div>
+    {% elif ledger.net_due_paise < 0 %}
+    <div class="label">Paid in advance</div>
+    <div class="value">₹{{ (-ledger.net_due_paise)|rupees }}</div>
+    <div class="hint">kept for next renewal</div>
     {% else %}
+    <div class="label">To collect</div>
     <div class="value">Paid up</div>
-    <div class="hint">{% if ledger.credit_paise %}advance ₹{{ ledger.credit_paise|rupees }}{% else %}nothing outstanding{% endif %}</div>
+    <div class="hint">nothing outstanding</div>
     {% endif %}
   </button>
   </div>
@@ -212,7 +226,7 @@
     </div>
   </button>
   <button type="button" class="cd-kpi {% if ns.last_paid or ledger.net_due_paise <= 0 %}is-paid{% endif %}" data-goto-tab="statement" data-filter="payments">
-    <div class="label">Last paid</div>
+    <div class="label">Last collected</div>
     {% if ns.last_paid %}
     <div class="value">₹{{ ns.last_paid.amount_paise|rupees }}</div>
     <div class="hint">{{ ns.last_paid.paid_at|nice_date }}</div>
@@ -227,48 +241,64 @@
 </div>
 
 {% if followups %}
-<div class="card card-tint-warn">
+<div class="card card-tint-warn cd-followup{% if follow_renew %} cd-followup-renew{% endif %}">
   <div class="card-head">
     <h2>
       {% if follow_manual and follow_renew %}Payment follow-up
       {% elif follow_manual %}Manual follow-up
-      {% else %}Renewed, not paid{% endif %}
+      {% else %}Renewed on portal — enter payment{% endif %}
     </h2>
     <div class="spacer"></div>
     <a class="btn btn-small" href="/payments/follow-up">All follow-ups</a>
   </div>
-  <p>
+  <p class="cd-followup-lead">
     {% if follow_manual and follow_renew %}
       Some items were promised after a portal renew; others were added by hand.
     {% elif follow_manual %}
       This customer was added to manual follow-up and still owes the amount below.
     {% else %}
-      This customer was renewed or enabled and still owes the promised payment.
+      Plan was renewed on the provider portal (not through VK). Enter the cash the customer paid — do not skip this.
     {% endif %}
   </p>
-  <ul>
+  <div class="cd-followup-list">
     {% for b in followups %}
-      <li>
-        {% if b.followup_kind == 'manual' %}
+    {% set due_amt = b.total_paise - b.paid_paise %}
+    {% set is_outside = (b.source == 'portal_outside') or (b.notes and 'Renewed on portal' in b.notes) %}
+    <div class="cd-followup-row{% if is_outside %} is-portal-outside{% endif %}">
+      <div class="cd-followup-main">
+        <div class="cd-followup-top">
+          {% if b.followup_kind == 'manual' %}
           <span class="badge">Manual follow-up</span>
-        {% else %}
+          {% elif is_outside %}
+          <span class="badge badge-warn">Outside portal renew</span>
+          {% else %}
           <span class="badge badge-warn">Renewed, not paid</span>
-        {% endif %}
-        {{ b.upstream_id or "connection" }}
-        · ₹{{ (b.total_paise - b.paid_paise)|rupees }}
-        <span class="subtle">{{ b.package_name or "" }}</span>
-        {% if b.promise_date %}
+          {% endif %}
+          {% if b.promise_date %}
           <span class="badge{% if b.promise_date <= today_iso() %} badge-warn{% endif %}">Promised {{ b.promise_date|nice_date }}</span>
+          {% endif %}
+        </div>
+        <div class="cd-followup-id">
+          <span class="mono">{{ b.upstream_id or "connection" }}</span>
+          <strong class="cd-followup-amt">₹{{ due_amt|rupees }}</strong>
+        </div>
+        {% if b.package_name %}
+        <div class="cd-followup-plan">{{ b.package_name }}</div>
         {% endif %}
+        {% if is_outside %}
+        <div class="cd-followup-hint">Expiry updated from portal — record this payment in VK.</div>
+        {% endif %}
+      </div>
+      <div class="cd-followup-actions">
         {% if b.followup_kind != 'manual' and can('payments') %}
-          <button type="button" class="btn btn-small btn-primary" data-open="collect"
-                  {% if b.connection_id %}data-conn="{{ b.connection_id }}"{% endif %}>Mark collected</button>
+        <button type="button" class="btn btn-small btn-primary" data-open="collect"
+                {% if b.connection_id %}data-conn="{{ b.connection_id }}"{% endif %}>Enter payment</button>
         {% endif %}
         {% if b.followup_kind != 'manual' and can('customer_whatsapp') %}
           {% set wa = whatsapp_renew_followup_url(customer.name, customer.phone, b.provider) %}
           {% if wa %}
-          <a class="btn btn-xs btn-wa" href="{{ wa }}" target="_blank" rel="noopener"
-             title="Send renewed — please pay reminder">{{ wa_icon(14) }}</a>
+          <a class="btn-wa wa-menu-icon" href="{{ wa }}" target="_blank" rel="noopener"
+             title="Send payment reminder" aria-label="WhatsApp reminder">{{ wa_icon(16) }}</a>
           {% endif %}
         {% endif %}
         {% if b.followup_kind == 'manual' and can('payments') %}
@@ -278,12 +308,10 @@
           <button class="btn btn-small" type="submit">Drop</button>
         </form>
         {% endif %}
-      </li>
+      </div>
+    </div>
     {% endfor %}
-  </ul>
-  {% if can('payments') %}
-  <button type="button" class="btn btn-small" data-open="collect">Collect now</button>
-  {% endif %}
+  </div>
 </div>
 {% endif %}
 
@@ -337,6 +365,7 @@
         </td>
         <td style="width:1%; white-space:nowrap">
           <form class="inline-form" method="post" action="/jobs/{{ j.id }}/confirm">
+            <input type="hidden" name="next" value="/jobs/{{ j.id }}">
             <button class="btn btn-small btn-ok" type="submit">Confirm &amp; run</button>
           </form>
           <form class="inline-form" method="post" action="/jobs/{{ j.id }}/cancel">
@@ -397,6 +426,18 @@
               {% elif cn.last_synced_at %}<time data-rel="{{ cn.last_synced_at }}" data-rel-prefix="updated " data-rel-fresh="1">{{ cn.last_synced_at|nice_datetime }}</time>
               {% else %}not checked{% endif %}
             </span>
+            {% if cn.provider == 'railtel' and verified and cn.link_since and cn.link_state in ('online', 'offline') %}
+            <span class="cd-status-since is-{{ cn.link_state }}">
+              {% if cn.link_state == 'online' %}Up{% else %}Down{% endif %} since {{ cn.link_since|nice_datetime }}
+              {% set for_text = cn.link_since|time_since %}{% if for_text %}<span class="subtle">· {{ for_text }}</span>{% endif %}
+            </span>
+            {% endif %}
+            {% if cn.provider == 'railtel' %}
+            <form class="inline-form" method="post" action="/customers/{{ customer.id }}/line-help" data-duty-free>
+              <input type="hidden" name="connection_id" value="{{ cn.id }}">
+              <button class="cd-link" type="submit">Line down help</button>
+            </form>
+            {% endif %}
           </div>
         {% endfor %}
       {% else %}
@@ -473,7 +514,7 @@
       <div class="cd-tabs-wrap">
       <div class="cd-tabs" role="tablist">
         <button type="button" class="on" data-tab="connections" role="tab">Connections{% if connections %} ({{ connections|length }}){% endif %}</button>
-        <button type="button" data-tab="statement" role="tab">Statement</button>
+        <button type="button" data-tab="statement" role="tab">Bills &amp; payments</button>
         {% if can('complaints') %}
         <button type="button" data-tab="complaints" role="tab">Complaints{% if open_complaints %} ({{ open_complaints|length }}){% elif complaints %} ({{ complaints|length }}){% endif %}</button>
         {% endif %}
@@ -610,7 +651,7 @@
               {% endif %}
               {% if can('portal_actions') and not id_issue %}
                 {% if 'renew' in provider_actions.get(cn.provider, []) %}
-                <form class="inline-form" method="post" action="/connections/{{ cn.id }}/action"
+                <form class="inline-form js-geo" method="post" action="/connections/{{ cn.id }}/action"
                       {% if on_follow %}onsubmit="return confirm('This connection already has an unpaid renewal of ₹{{ on_follow|rupees }}. Renew again on the portal?')"{% endif %}>
                   <input type="hidden" name="action" value="renew">
                   <input type="hidden" name="next" value="/customers/{{ customer.id }}">
@@ -637,6 +678,38 @@
                 {% endif %}
               {% endif %}
             </div>
+            {% if cn.provider == 'hathway' %}
+            {% set hwp = hw_placed.get(cn.id) %}
+            <details class="cd-hw-tag">
+              <summary>
+                <span class="subtle">Network:</span>
+                {% if hwp %}<strong>{{ hwp.label }}</strong> <span class="cd-hw-tag-link">Change</span>
+                {% else %}<span class="cd-hw-tag-missing">Not tagged</span> <span class="cd-hw-tag-link">Tag node &amp; tap</span>{% endif %}
+              </summary>
+              {% if hw_choices %}
+              <form class="js-geo cd-hw-tag-form" method="post" action="/connections/{{ cn.id }}/hw-tag">
+                <label>Node
+                  <select name="node_id" required>
+                    <option value="">Pick the node…</option>
+                    {% for path, group in hw_choices|groupby('path') %}
+                    <optgroup label="{{ path or 'No path' }}">
+                      {% for ch in group %}
+                      <option value="{{ ch.id }}" {% if hwp and hwp.node_id == ch.id %}selected{% endif %}>{{ ch.label }}</option>
+                      {% endfor %}
+                    </optgroup>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label>Tap
+                  <input name="tap" value="{{ hwp.tap if hwp and hwp.tap else '' }}" placeholder="e.g. 3 or T-3" autocomplete="off">
+                </label>
+                <button class="btn btn-primary" type="submit">Save</button>
+              </form>
+              {% else %}
+              <p class="subtle" style="margin:6px 0 0">No Hathway nodes yet. The office adds them on the Hathway network page.</p>
+              {% endif %}
+            </details>
+            {% endif %}
           </article>
         {% endfor %}
         {% if connection_charges|length > 1 and not custom_plan %}
@@ -665,7 +738,75 @@
       <section class="cd-panel" id="tab-statement" role="tabpanel">
         <p class="subtle cd-pay-filter-note" hidden>Showing payments only</p>
         {% if statement or bills or payments or pay_intents or railtel_invoices %}
-        <p class="subtle" style="margin-top:0">Newest first</p>
+        <div class="cd-money">
+          {% if ledger.net_due_paise < 0 %}
+          <div class="cd-money-box is-advance">
+            <div class="cd-money-l">Paid in advance</div>
+            <div class="cd-money-v">₹{{ (-ledger.net_due_paise)|rupees }}</div>
+          </div>
+          {% else %}
+          <div class="cd-money-box {% if ledger.net_due_paise > 0 %}is-due{% else %}is-clear{% endif %}">
+            <div class="cd-money-l">To collect now</div>
+            <div class="cd-money-v">{% if ledger.net_due_paise > 0 %}₹{{ ledger.net_due_paise|rupees }}{% else %}Nothing{% endif %}</div>
+          </div>
+          {% endif %}
+          <div class="cd-money-box is-bill">
+            <div class="cd-money-l">Billed this month</div>
+            <div class="cd-money-v">₹{{ money_month.billed_paise|rupees }}</div>
+          </div>
+          <div class="cd-money-box is-paid">
+            <div class="cd-money-l">Collected this month</div>
+            <div class="cd-money-v">₹{{ money_month.collected_paise|rupees }}</div>
+          </div>
+        </div>
+        <div class="cd-money-tabs" role="tablist">
+          <button type="button" class="on" data-money="all">All</button>
+          <button type="button" class="is-paid" data-money="paid">Collected</button>
+          <button type="button" class="is-bill" data-money="bill">Bills</button>
+        </div>
+        <div class="cd-mlist">
+          {% for row in statement %}
+          <div class="cd-mrow is-{{ row.tag }}" data-tag="{{ row.tag }}">
+            <div class="cd-mrow-main">
+              <span class="cd-mrow-badge">{% if row.tag == 'paid' %}Collected{% elif row.tag == 'bill' %}Bill{% else %}Office change{% endif %}</span>
+              <div class="cd-mrow-title">{{ row.title }}</div>
+              {% if row.tag == 'bill' %}
+              <div class="cd-mrow-sub">
+                {% if row.period %}For {{ row.period }}{% if not row.billed_on_period_start %}<br>Billed {{ row.at[:10]|nice_date }}{% endif %}
+                {% elif not row.dated_title %}Billed {{ row.at[:10]|nice_date }}{% endif %}
+                {% if row.paid_note and row.bill_state != 'unpaid' %}<div class="cd-mrow-paid">{% if row.bill_state == 'partial' %}Part paid{% else %}Paid{% endif %} {{ row.paid_note }}</div>{% endif %}
+              </div>
+              {% else %}
+              <div class="cd-mrow-sub">
+                {{ row.at[:10]|nice_date }}{% if row.who %} · by {{ row.who }}{% endif %}
+                {% if row.period %}<br>{{ row.period }}{% endif %}
+              </div>
+              {% endif %}
+              {% if row.tag == 'adjust' %}<div class="cd-mrow-note">{{ row.description }}</div>{% endif %}
+              <div class="cd-mrow-ref mono">
+                {% if row.kind == 'payment' %}
+                  <a href="/payments/{{ row.ref_id }}/receipt" target="_blank">Receipt {{ row.ref }}</a>
+                {% else %}
+                  {{ row.ref }}
+                  {% if row.ref_id %}<a href="/bills/{{ row.ref_id }}/print" target="_blank">Print</a>{% endif %}
+                {% endif %}
+              </div>
+            </div>
+            <div class="cd-mrow-amt">
+              <div class="cd-mrow-v">{% if row.kind == 'payment' %}₹{{ row.credit_paise|rupees }}{% else %}₹{{ row.debit_paise|rupees }}{% endif %}</div>
+              {% if row.tag == 'bill' %}
+                {% if row.bill_state == 'paid' %}<span class="cd-mrow-state is-ok">Paid</span>
+                {% elif row.bill_state == 'partial' %}<span class="cd-mrow-state is-part">₹{{ row.left_paise|rupees }} left</span>
+                {% else %}<span class="cd-mrow-state is-due">Not paid</span>{% endif %}
+              {% elif row.tag == 'paid' %}<span class="cd-mrow-state is-ok">Received</span>{% endif %}
+            </div>
+          </div>
+          {% endfor %}
+          <p class="cd-mlist-empty subtle" hidden>Nothing here yet.</p>
+        </div>
+        <details class="cd-full-statement">
+        <summary>Full statement with running balance</summary>
+        <p class="subtle" style="margin-top:8px">Newest first</p>
         <div class="cd-timeline">
           <div class="cd-tl-row cd-tl-head">
             <div>Date</div>
@@ -716,6 +857,7 @@
           </div>
           {% endfor %}
         </div>
+        </details>
         {% if pay_intents %}
         <h2 style="margin-top:20px">QR pay</h2>
         <div class="table-wrap">
@@ -859,8 +1001,8 @@
       </section>
 
       {% if can('complaints') %}
-      <section class="cd-panel" id="tab-complaints" role="tabpanel">
-        <div class="cd-card-h" style="margin-top:0">
+      <section class="cd-panel cd-complaints" id="tab-complaints" role="tabpanel">
+        <div class="cd-card-h cd-complaints-head">
           <h2>Complaints
             <span class="subtle" style="font-weight:400">
               {% if open_complaints %} · {{ open_complaints|length }} open
@@ -869,31 +1011,44 @@
             </span>
           </h2>
           <div class="spacer"></div>
-          <a class="btn btn-small" href="/complaints">All</a>
-          <button type="button" class="btn" data-open="log-complaint">Log complaint</button>
+          <a class="cd-link" href="/complaints">All complaints</a>
+          {% if complaints %}
+          <button type="button" class="btn btn-small btn-primary" data-open="log-complaint">Log complaint</button>
+          {% endif %}
         </div>
         {% if complaints %}
-        <table>
-          <tbody>
+        <div class="cd-complaints-list">
           {% for c in complaints %}
-            <tr>
-              <td>
+          <article class="cd-complaint-row">
+            <div class="cd-complaint-main">
+              <div class="cd-complaint-title">
                 <strong>{{ c.title }}</strong>
-                {% if c.status == 'fixed' %}<span class="badge badge-ok">fixed by {{ c.resolved_by }}</span>
+                {% if c.status == 'fixed' %}<span class="badge badge-ok">Fixed</span>
                 {% elif c.agent_name or c.assigned_to %}<span class="badge badge-warn">{{ c.agent_name or c.assigned_to }}</span>
-                {% else %}<span class="badge">open</span>{% endif %}
-                {% if c.details %}<div class="subtle">{{ c.details }}</div>{% endif %}
-              </td>
-              <td class="subtle"><time data-rel="{{ c.created_at }}">{{ c.created_at|nice_datetime }}</time></td>
-            </tr>
+                {% else %}<span class="badge">Open</span>{% endif %}
+              </div>
+              {% if c.tagged_count and c.tagged_count > 1 %}
+              <div class="cd-complaint-detail">{{ c.tagged_count }} customers tagged</div>
+              {% endif %}
+              {% if c.details %}<div class="cd-complaint-detail">{{ c.details }}</div>{% endif %}
+              <div class="cd-complaint-meta"><time data-rel="{{ c.created_at }}">{{ c.created_at|nice_datetime }}</time></div>
+            </div>
+            {% if is_admin %}
+            <form method="post" action="/complaints/{{ c.id }}/delete" class="inline-form"
+                  onsubmit="return confirm('Delete complaint #{{ c.id }} ({{ c.title }})? This cannot be undone.')">
+              <input type="hidden" name="next" value="/customers/{{ customer.id }}?tab=complaints">
+              <button class="btn btn-xs btn-danger" type="submit">Delete</button>
+            </form>
+            {% endif %}
+          </article>
           {% endfor %}
-          </tbody>
-        </table>
+        </div>
         {% else %}
-        <div class="cd-empty">
-          <div class="cd-empty-ico">!</div>
-          <div>No complaints yet</div>
-          <button type="button" class="btn" style="margin-top:10px" data-open="log-complaint">Log complaint</button>
+        <div class="cd-empty cd-complaints-empty">
+          <div class="cd-empty-ico" aria-hidden="true">✓</div>
+          <div class="cd-empty-title">No complaints yet</div>
+          <div class="cd-empty-hint">Log one if the customer reports a fault.</div>
+          <button type="button" class="btn btn-primary" data-open="log-complaint">Log complaint</button>
         </div>
         {% endif %}
       </section>
@@ -1033,7 +1188,7 @@
   {% endif %}
   {% if can('customer_whatsapp') and customer.phone %}
     {% set wa_provider = connections[0].provider if connections|length == 1 else none %}
-    <div class="cd-dock-wa">{{ whatsapp_menu(customer.name, customer.phone, wa_provider, customer.providers, compact=false, label="WhatsApp", customer_id=customer.id) }}</div>
+    <div class="cd-dock-wa">{{ whatsapp_menu(customer.name, customer.phone, wa_provider, customer.providers, compact=false, label="WhatsApp", customer_id=customer.id, expiry=cover_expiry) }}</div>
   {% endif %}
 </div>
 {% endif %}
@@ -1139,13 +1294,67 @@
           </div>
         </details>
         {% if can('portal_actions') %}
+        {% set renewable = connections|rejectattr('status', 'equalto', 'terminated')|list %}
+        {% if renewable|length > 1 %}
+        <div class="field" id="collect-renew-row">
+          <div class="cd-renew-head">Also renew on portal <span class="subtle">— turn on each connection this payment renews</span></div>
+          <div class="cd-renew-list">
+            {% for cn in renewable %}
+            {% set q = collect_quotes.get(cn.id) %}
+            <div class="cd-switch cd-renew-opt{% if q.days is not none and q.days < 0 %} is-expired{% elif q.days is not none and q.days == 0 %} is-today{% endif %}">
+              <label for="renew-{{ cn.id }}" class="cd-renew-txt">
+                <strong>{{ q.label }}</strong>
+                <span class="cd-renew-meta">
+                  {% if q.days is none %}Expiry unknown
+                  {% elif q.days < 0 %}Expired {{ -q.days }} day{{ '' if q.days == -1 else 's' }} ago ({{ q.expiry }})
+                  {% elif q.days == 0 %}Expires today
+                  {% else %}Active until {{ q.expiry }}{% endif %}
+                  · {% if q.in_plan %}in household plan ₹{{ custom_plan.amount_paise|rupees }}{% else %}₹{{ q.total|rupees }}{% endif %}
+                </span>
+              </label>
+              <input type="checkbox" id="renew-{{ cn.id }}" name="renew_ids" value="{{ cn.id }}">
+            </div>
+            {% endfor %}
+          </div>
+          <div class="cd-renew-warn" id="collect-renew-warn" hidden>
+            <span id="collect-renew-warn-text"></span>
+            <button type="button" class="cd-chip" id="collect-renew-all">Renew all expired</button>
+          </div>
+        </div>
+        {% else %}
         <div class="cd-switch" id="collect-renew-row">
           <label for="renew">Also renew on portal</label>
           <input type="checkbox" id="renew" name="renew" value="1"
                  {% if ns.expiry_best is not none and ns.expiry_best < 0 %}checked{% endif %}>
         </div>
         {% endif %}
-        {% if can('customer_whatsapp') %}
+        {% endif %}
+        {% if is_admin %}
+        <div class="field" id="collect-wa-row">
+          <label>WhatsApp confirmation</label>
+          <input type="hidden" name="whatsapp_shown" value="1">
+          {% if customer.phone %}
+          <div class="cd-seg" role="radiogroup" aria-label="WhatsApp confirmation">
+            <label>
+              <input type="radio" name="whatsapp_via" value="phone" checked>
+              <span>This phone</span>
+            </label>
+            <label>
+              <input type="radio" name="whatsapp_via" value="office">
+              <span>Office WhatsApp</span>
+            </label>
+            <label>
+              <input type="radio" name="whatsapp_via" value="off">
+              <span>Don't send</span>
+            </label>
+          </div>
+          <p class="subtle" style="margin:6px 0 0">This phone opens WhatsApp after Collect. Office WhatsApp sends from the laptop.</p>
+          {% else %}
+          <input type="hidden" name="whatsapp_via" value="off">
+          <p class="subtle" style="margin:0">Add a phone number to send a confirmation.</p>
+          {% endif %}
+        </div>
+        {% elif can('customer_whatsapp') %}
         <div class="cd-switch" id="collect-wa-row">
           <label for="collect-whatsapp">WhatsApp confirmation{% if not customer.phone %} — add a phone first{% elif wa_auto_send %} (sent automatically){% endif %}</label>
           <input type="hidden" name="whatsapp_shown" value="1">
@@ -1167,8 +1376,26 @@
   "usual": usual_collect_paise or 0,
   "breakdown": connection_charges,
   "coverDays": ns.expiry_best,
-  "follow": follow_map
+  "follow": follow_map,
+  "planPaise": (custom_plan.amount_paise if custom_plan else 0)
 }|tojson }}</script>
+<style>
+  .cd-renew-head { font-size: 14px; font-weight: 500; margin-bottom: 6px; }
+  .cd-renew-list { display: grid; gap: 6px; }
+  .cd-renew-opt.cd-switch { padding: 8px 10px; border: 1px solid var(--line, #e3e6ea); border-radius: 10px; }
+  #collect-renew-row .cd-renew-opt input[type=checkbox] { flex: 0 0 40px; width: 40px; min-width: 40px;
+    max-width: 40px; height: 24px; min-height: 24px; padding: 0; margin: 0; border: 0; }
+  .cd-renew-opt label { cursor: pointer; flex: 1 1 auto; min-width: 0; }
+  .cd-renew-opt.is-expired { border-color: #f1b8b8; background: #fff5f5; }
+  .cd-renew-opt.is-today { border-color: #f3d39b; background: #fffaf0; }
+  .cd-renew-opt.is-expired .cd-renew-meta { color: #b42318; font-weight: 600; }
+  .cd-renew-txt { display: grid; gap: 2px; }
+  .cd-renew-meta { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 400; color: var(--muted, #667085); }
+  .cd-renew-warn { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fff4e5;
+    border: 1px solid #f3c27a; color: #7a4b00; font-size: 13px; display: flex; gap: 8px;
+    align-items: center; flex-wrap: wrap; }
+  .cd-renew-warn[hidden] { display: none; }
+</style>
 {% endif %}
 
 {% if can('change_due') %}
@@ -1283,8 +1510,23 @@
     </div>
     <form class="cd-sheet-body" method="post" action="/customers/{{ customer.id }}/complaints">
       <div class="field">
-        <label>Issue *</label>
-        <input type="text" name="title" required placeholder="No signal / buffer / bill dispute">
+        <label>Problem *</label>
+        <select name="category" id="complaint-category" required
+                onchange="var o=this.value==='other',t=document.getElementById('complaint-other');t.hidden=!o;t.querySelector('input').required=o">
+          <option value="">— pick the problem —</option>
+          {% for g in complaint_groups %}
+          <optgroup label="{{ complaint_group_labels[g] }}">
+            {% for code, label in complaint_types[g] %}
+            <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </optgroup>
+          {% endfor %}
+          <option value="other">Other (write below)</option>
+        </select>
+      </div>
+      <div class="field" id="complaint-other" hidden>
+        <label>Other problem *</label>
+        <input type="text" name="title" placeholder="Bill dispute / shifting / new connection">
       </div>
       <div class="field">
         <label>Assign to</label>
@@ -1496,5 +1738,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/customer_detail.js?v=14"></script>
+<script src="/static/customer_detail.js?v=20"></script>
 {% endblock %}

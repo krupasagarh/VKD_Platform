@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% set active = "lines" %}
+{% block title %}{{ line.name }} · Cable lines{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="subtle"><a href="/lines">Cable lines</a> /</div>
+    <h1>{{ line.name }}</h1>
+    <div class="subtle">{{ line.area }}{% if line.area and line.notes %} · {% endif %}{{ line.notes }}</div>
+  </div>
+  <form method="post" action="/lines/{{ line.id }}/refresh">
+    <button class="btn" type="submit">Check all Railtel lines now</button>
+  </form>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>Path · start of the line first</h2></div>
+  <ol class="line-path">
+    <li class="line-start">▶ Start of line{% if line.notes %} — {{ line.notes }}{% endif %}</li>
+    {% for p in points %}
+    <li class="line-pt is-{{ p.kind }}{% if p.kind == 'connection' %} st-{{ p.link_state or 'unknown' }}{% if not p.usable %} is-off-plan{% endif %}{% endif %}">
+      <span class="line-pos">{{ p.position }}</span>
+      <div class="line-body">
+        {% if p.kind == 'junction' %}
+          <strong>◆ {{ p.label }}</strong> <span class="subtle">junction / splitter</span>
+        {% else %}
+          <a href="/customers/{{ p.customer_id }}"><strong>{{ p.customer_name }}</strong></a>
+          <span class="mono subtle">{{ p.upstream_id }}</span>
+          <span class="badge">{{ p.provider|provider_label }}</span>
+          <div class="subtle">
+            {% if p.provider != 'railtel' %}not checkable (no online status)
+            {% elif not p.usable %}plan expired / not active — skipped in checks
+            {% elif p.link_state == 'online' %}<span class="line-on">online</span> since {{ p.link_since|nice_datetime or '—' }}
+            {% elif p.link_state == 'offline' %}<span class="line-off">offline</span> since {{ p.link_since|nice_datetime or '—' }}
+            {% else %}not checked yet{% endif %}
+            {% if p.last_synced_at %} · checked {{ p.last_synced_at|relative_time }}{% endif %}
+          </div>
+        {% endif %}
+      </div>
+      <div class="line-actions">
+        <form method="post" action="/lines/points/{{ p.id }}/move"><input type="hidden" name="direction" value="up">
+          <button class="btn btn-small" type="submit" title="Move towards the start" {% if loop.first %}disabled{% endif %}>↑</button></form>
+        <form method="post" action="/lines/points/{{ p.id }}/move"><input type="hidden" name="direction" value="down">
+          <button class="btn btn-small" type="submit" title="Move towards the end" {% if loop.last %}disabled{% endif %}>↓</button></form>
+        <form method="post" action="/lines/points/{{ p.id }}/delete" onsubmit="return confirm('Remove from this line?')">
+          <button class="btn btn-small" type="submit" title="Remove">✕</button></form>
+      </div>
+    </li>
+    {% else %}
+    <li class="subtle">No points yet — add the first customer or junction after the start of the line.</li>
+    {% endfor %}
+  </ol>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>Add to the line</h2></div>
+  <form method="post" action="/lines/{{ line.id }}/points">
+    <div class="form-grid">
+      <div class="field">
+        <label>What</label>
+        <select name="kind" onchange="var j=this.value==='junction';document.getElementById('pt-who').hidden=j;document.getElementById('pt-label').hidden=!j">
+          <option value="connection">Customer</option>
+          <option value="junction">Junction / splitter box</option>
+        </select>
+      </div>
+      <div class="field" id="pt-who">
+        <label>Railtel login, STB no. or phone</label>
+        <input type="text" name="who" placeholder="ka.sachinsp">
+      </div>
+      <div class="field" id="pt-label" hidden>
+        <label>Junction name</label>
+        <input type="text" name="label" placeholder="JB-2 near temple">
+      </div>
+      <div class="field">
+        <label>Place it after</label>
+        <select name="after">
+          <option value="">End of the line</option>
+          <option value="0">Start of the line</option>
+          {% for p in points %}
+          <option value="{{ p.position }}">{{ p.position }}. {% if p.kind == 'junction' %}◆ {{ p.label }}{% else %}{{ p.customer_name }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div style="margin-top:12px"><button class="btn btn-primary" type="submit">Add</button></div>
+  </form>
+</div>
+
+{% if checks %}
+<div class="card">
+  <div class="card-head"><h2>Recent line checks</h2></div>
+  <ul style="margin:0; padding-left:18px">
+    {% for lc in checks %}
+    <li>
+      <span class="subtle">{{ lc.created_at|nice_datetime }}</span>
+      {% if lc.complaint_id %}<a href="/complaints#complaint-{{ lc.complaint_id }}">#{{ lc.complaint_id }}</a>{% endif %}
+      {% if lc.verdict %}<strong>{{ verdict_labels.get(lc.verdict, lc.verdict) }}</strong> —{% endif %}
+      {{ lc.summary or lc.status }}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-head"><h2>Edit line</h2></div>
+  <form method="post" action="/lines/{{ line.id }}/edit">
+    <div class="form-grid">
+      <div class="field"><label>Line name *</label><input type="text" name="name" value="{{ line.name }}" required></div>
+      <div class="field"><label>Area</label><input type="text" name="area" value="{{ line.area }}"></div>
+      <div class="field"><label>Starts from</label><input type="text" name="notes" value="{{ line.notes }}"></div>
+    </div>
+    <div style="margin-top:12px; display:flex; gap:8px">
+      <button class="btn" type="submit">Save</button>
+    </div>
+  </form>
+  <form method="post" action="/lines/{{ line.id }}/delete" style="margin-top:8px"
+        onsubmit="return confirm('Delete this line? Customers stay; only the line map is removed.')">
+    <button class="btn btn-danger" type="submit">Delete line</button>
+  </form>
+</div>
+{% endblock %}

@@ -67,6 +67,7 @@
         <button class="btn btn-danger" type="submit">Cancel</button></form>
     {% elif job.status == 'awaiting_confirm' %}
       <form method="post" action="/jobs/{{ job.id }}/confirm">
+        <input type="hidden" name="next" value="/jobs/{{ job.id }}">
         <button class="btn btn-ok" type="submit">Confirm &amp; run</button></form>
       <form method="post" action="/jobs/{{ job.id }}/cancel">
         <button class="btn btn-danger" type="submit">Cancel</button></form>

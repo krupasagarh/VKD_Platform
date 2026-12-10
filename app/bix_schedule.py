@@ -4,13 +4,24 @@ from __future__ import annotations
 import logging
 import sqlite3
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
 from .config import WORKSPACE_DIR, settings
 from .db import get_setting, log_activity, set_setting, transaction
+from .money import now_iso
 
 log = logging.getLogger("vk_platform.bix_schedule")
+
+_extract_lock = threading.Lock()
+_extract_job: dict = {
+    "running": False,
+    "started_at": "",
+    "finished_at": "",
+    "ok": None,
+    "message": "",
+}
 
 BIX_HISTORY_SCHEDULE_DEFAULTS = {
     "bix_history_schedule_enabled": "0",
@@ -41,8 +52,68 @@ def _archive_mtime(path: Path) -> float:
         return 0.0
 
 
+def extract_job_status() -> dict:
+    return dict(_extract_job)
+
+
+def start_history_extract(*, actor: str) -> dict:
+    """Start extract+import in a background thread (Playwright cannot run in FastAPI)."""
+    if not _extract_lock.acquire(blocking=False):
+        return {
+            "ok": True,
+            "started": False,
+            "running": True,
+            "message": "Bix extract is already running. Refresh this page in a few minutes.",
+        }
+
+    _extract_job.update(
+        running=True,
+        started_at=now_iso(),
+        finished_at="",
+        ok=None,
+        message="Extracting from Bix…",
+    )
+
+    def work() -> None:
+        try:
+            summary = run_history_sync(actor=actor, force_extract=True)
+            ext = summary.get("extract") or {}
+            if not ext.get("ok"):
+                _extract_job.update(ok=False, message=ext.get("error") or "Extract failed")
+                return
+            imp = summary.get("import") or {}
+            msg = (
+                f"Extracted {ext.get('customers', 0)} customer(s), "
+                f"{ext.get('new_rows', 0)} new Bix row(s)"
+            )
+            if imp and not imp.get("skipped"):
+                msg += f" · imported {imp.get('txns_new', 0)} on this app"
+            elif imp and imp.get("skipped"):
+                msg += " · platform copy already up to date"
+            _extract_job.update(ok=True, message=msg)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Bix extract job failed")
+            _extract_job.update(ok=False, message=str(exc))
+        finally:
+            _extract_job["running"] = False
+            _extract_job["finished_at"] = now_iso()
+            _extract_lock.release()
+
+    try:
+        threading.Thread(target=work, name="bix-history-extract", daemon=True).start()
+    except Exception:
+        _extract_lock.release()
+        raise
+    return {
+        "ok": True,
+        "started": True,
+        "running": True,
+        "message": "Bix extract started. This takes a few minutes — refresh this page.",
+    }
+
+
 def _run_server_extract() -> dict:
-    """Pull balance history from Bix — Playwright (preferred) or cookies.json fallback."""
+    """Pull balance history from Bix — Playwright login, cookies only if Playwright is missing."""
     extract_dir = WORKSPACE_DIR / "bix42_export"
     if str(extract_dir) not in sys.path:
         sys.path.insert(0, str(extract_dir))
@@ -55,11 +126,14 @@ def _run_server_extract() -> dict:
             result = playwright_extract.run_extract_playwright(headless=True)
             if result.get("ok"):
                 return result
-            log.warning("Playwright Bix extract: %s", result.get("error"))
+            error = result.get("error") or "Bix login failed"
+            log.warning("Playwright Bix extract: %s", error)
+            return {"ok": False, "error": error}
         except ImportError:
             log.info("Playwright not installed — using cookies.json extract if available")
         except Exception as exc:  # noqa: BLE001
             log.exception("Playwright Bix extract failed")
+            return {"ok": False, "error": f"Bix extract failed: {exc}"}
 
     script = extract_dir / "server_extractor.py"
     if not script.is_file():
@@ -69,8 +143,8 @@ def _run_server_extract() -> dict:
         return {
             "ok": False,
             "error": (
-                "Bix extract failed — run once: python bix42_export/auto_extract.py --login "
-                "(or set BIX_MOBILE + BIX_PASSWORD in .env)"
+                "Bix extract failed — add BIX_MOBILE and BIX_PASSWORD to .env "
+                "(or bix42_export/bix_login.env)"
             ),
         }
     try:
@@ -105,8 +179,14 @@ def run_history_sync(*, actor: str = "scheduler", force_extract: bool = False) -
     result: dict = {"extract": None, "import": None}
     with transaction() as conn:
         sched = history_schedule(conn)
-        if force_extract or sched.get("bix_history_auto_extract") in ("1", "true", "yes", "on"):
-            result["extract"] = _run_server_extract()
+        want_extract = force_extract or sched.get("bix_history_auto_extract") in (
+            "1", "true", "yes", "on",
+        )
+    if want_extract:
+        result["extract"] = _run_server_extract()
+        if result["extract"] and not result["extract"].get("ok"):
+            return result
+    with transaction() as conn:
         result["import"] = _import_if_changed(conn, actor=actor)
     if result["import"] and not result["import"].get("skipped"):
         imp = result["import"]

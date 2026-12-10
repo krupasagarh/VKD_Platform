@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="{% if field_duty_on %}#14532d{% else %}#0a0a0a{% endif %}">
   <title>{% block title %}VK Digital{% endblock %}</title>
-  <link rel="stylesheet" href="/static/app.css?v=nav37">
+  <link rel="stylesheet" href="/static/app.css?v=wa-phone">
   <link rel="icon" href="/static/favicon.png?v=1">
 </head>
 <body{% if request.cookies.get('vk_ui') == 'v2' or field_duty_on %} class="{% if request.cookies.get('vk_ui') == 'v2' %}ui-v2{% endif %}{% if field_duty_on %} field-on-duty{% endif %}"{% endif %}
@@ -57,6 +57,10 @@
       <a href="/" class="{% if active == 'dashboard' %}on{% endif %}">Dashboard</a>
       {% if can('activity') %}
       <a href="/activity" class="{% if active == 'activity' %}on{% endif %}">Activity</a>
+      <a href="/reports" class="{% if active == 'reports' %}on{% endif %}">Reports</a>
+      {% if current_agent and current_agent.role == 'admin' %}
+      <a href="/fin_analysis" class="{% if active == 'fin_analysis' %}on{% endif %}">Finance analysis</a>
+      {% endif %}
       {% endif %}
     </div>
     {% if can('customers_view') or can('payments') %}
@@ -77,6 +81,9 @@
       <a href="/packages" class="{% if active == 'packages' %}on{% endif %}">Plans</a>
       {% endif %}
       <a href="/railtel-check" class="{% if active == 'railtel_check' %}on{% endif %}">Railtel status check</a>
+      {% if is_admin %}
+      <a href="/estimates" class="{% if active == 'estimates' %}on{% endif %}">New customer estimate</a>
+      {% endif %}
     </div>
     {% else %}
     <div class="nav-group">
@@ -94,6 +101,7 @@
       <a href="/bills" class="{% if active == 'bills' %}on{% endif %}">Bills</a>
       {% endif %}
       {% if can('payments') %}
+      <a href="/v2/collect-cash" class="{% if active == 'collect_cash' %}on{% endif %}">Collect cash</a>
       <a href="/payments" class="{% if active == 'payments' %}on{% endif %}">
         Payments
         {% if nav.followups %}<span class="badge badge-warn">{{ nav.followups }}</span>{% endif %}
@@ -120,8 +128,10 @@
       {% if can('providers') and fixed_provider != 'hathway' %}
       <a href="/providers" class="{% if active == 'providers' %}on{% endif %}">Providers</a>
       {% endif %}
-      {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
+      {% if is_admin %}
       <a href="/field" class="{% if active == 'field' %}on{% endif %}">Field agents</a>
+      {% endif %}
+      {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
       <a href="/settlements" class="{% if active == 'settlements' %}on{% endif %}">Settlements</a>
       {% endif %}
       {% if can('inventory') %}
@@ -132,6 +142,13 @@
         Complaints
         {% if nav.complaints_open %}<span class="badge badge-warn">{{ nav.complaints_open }}</span>{% endif %}
       </a>
+      <a href="/lines" class="{% if active == 'lines' %}on{% endif %}">Cable lines</a>
+      {% if fixed_provider != 'railtel' %}
+      <a href="/hathway-network" class="{% if active == 'hathway_network' %}on{% endif %}">Hathway network</a>
+      {% endif %}
+      {% endif %}
+      {% if (request.state.agent or {}).get('role') == 'admin' %}
+      <a href="/offline" class="{% if active == 'offline' %}on{% endif %}">Offline AI analyzer</a>
       {% endif %}
     </div>
     {% endif %}
@@ -152,23 +169,43 @@
 
   <main class="content">
     {% if flash %}
-      <div class="flash flash-{{ flash_level }}">
+      <div class="flash flash-{{ flash_level }} js-auto-flash">
         <div>{{ flash }}</div>
         {% if whatsapp_open_url %}
         <div class="flash-wa-row">
           {% from "_whatsapp_link.html" import whatsapp_link %}
-          {{ whatsapp_link(whatsapp_open_url, "Open WhatsApp", small=true) }}
+          {{ whatsapp_link(whatsapp_open_url, "Open WhatsApp on this phone" if whatsapp_auto_open else "Open WhatsApp", small=false) }}
         </div>
         {% endif %}
       </div>
     {% elif whatsapp_open_url %}
-      <div class="flash flash-ok">
+      <div class="flash flash-ok js-auto-flash">
         <div>WhatsApp is ready.</div>
         <div class="flash-wa-row">
           {% from "_whatsapp_link.html" import whatsapp_link %}
-          {{ whatsapp_link(whatsapp_open_url, "Open WhatsApp", small=true) }}
+          {{ whatsapp_link(whatsapp_open_url, "Open WhatsApp on this phone" if whatsapp_auto_open else "Open WhatsApp", small=false) }}
         </div>
       </div>
+    {% endif %}
+    {% if whatsapp_auto_open and whatsapp_open_url %}
+    <script>
+    (function () {
+      var url = {{ whatsapp_open_url|tojson }};
+      if (!url) return;
+      try {
+        var key = "vk-wa-open:" + url;
+        if (sessionStorage.getItem(key)) return;
+        sessionStorage.setItem(key, "1");
+      } catch (err) {}
+      setTimeout(function () {
+        var link = document.querySelector(".flash-wa-row a.wa-btn, .v2-flash a.wa-btn");
+        if (link) { link.click(); return; }
+        var opened = null;
+        try { opened = window.open(url, "_blank", "noopener"); } catch (err) {}
+        if (!opened) window.location.href = url;
+      }, 400);
+    })();
+    </script>
     {% endif %}
     {% if iptv_progress and can('portal_actions') %}
     <div class="flash flash-warn">
@@ -213,7 +250,7 @@
 {% if request.cookies.get('vk_ui') == 'v2' %}
 {% include "v2/_nav.html" %}
 {% endif %}
-<script src="/static/field.js?v=wa8"></script>
+<script src="/static/field.js?v=flash5s"></script>
 {% block extra_js %}{% endblock %}
 <script>
 (function () {

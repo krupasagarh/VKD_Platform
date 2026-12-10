@@ -2,7 +2,12 @@
 
 Your live app stays on port 8800 with vk_platform.db.
 
-  python scripts/seed_demo.py --reset   # once
+  # Hathway showcase from a real area slice (~300 customers, ~₹1L due):
+  python scripts/seed_hathway_demo.py --reset
+  python run_demo.py
+
+  # Or fully fake seed (old):
+  python scripts/seed_demo.py --reset
   python run_demo.py
 """
 from __future__ import annotations
@@ -21,11 +26,13 @@ os.environ["VK_PLATFORM_PORT"] = str(DEMO_PORT)
 os.environ["VK_PLATFORM_UPSTREAM_MODE"] = "simulate"
 os.environ["VK_PLATFORM_WORKER_ENABLED"] = "0"
 os.environ["WHATSAPP_WEB_AUTO_SEND"] = "0"
-os.environ.setdefault("VK_PLATFORM_OPERATOR", "Demo Operator")
+os.environ.setdefault("VK_PLATFORM_OPERATOR", "VK Digital · Hathway Demo")
+# Public links in the demo (rating etc.) stay on the demo host unless overridden.
+os.environ.setdefault("VK_PLATFORM_PUBLIC_URL", "https://demo.tipturbroadband.in")
 
 if not DEMO_DB.is_file():
     print("Demo database missing. Run first:")
-    print("  python scripts/seed_demo.py --reset")
+    print("  python scripts/seed_hathway_demo.py --reset")
     sys.exit(1)
 
 if str(PROJECT_DIR) not in sys.path:

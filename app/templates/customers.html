@@ -171,7 +171,7 @@
       </td>
       {% if can('customer_whatsapp') %}
       <td style="white-space:nowrap">
-        {{ whatsapp_menu(c.name, c.phone, provider, c.providers, customer_id=c.id) }}
+        {{ whatsapp_menu(c.name, c.phone, provider, c.providers, customer_id=c.id, expiry=c.next_expiry) }}
       </td>
       {% endif %}
     </tr>

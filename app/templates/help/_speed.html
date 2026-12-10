@@ -1,0 +1,72 @@
+{% macro wifi_prep() %}
+<div class="help-wifi-prep">
+  <img src="/static/help/wifi-prep.png" alt="Use home Wi-Fi near the modem, not mobile data">
+  <p class="help-wifi-prep-en">Home Wi‑Fi · near the modem</p>
+  <p class="help-wifi-prep-kn">ವೈಫೈ · ಮೋಡೆಮ್ ಹತ್ತಿರ · ಮೊಬೈಲ್ ಡೇಟಾ ಬೇಡ</p>
+</div>
+{% endmacro %}
+
+{% macro plan_badge(s) %}
+{% if s.plan_mbps %}
+<div class="help-plan">
+  <p class="help-plan-kicker">Allocated plan speed · ಪ್ಲಾನ್ ಸ್ಪೀಡ್</p>
+  <p class="help-plan-mbps">{{ s.plan_mbps_label }} <span>Mbps</span></p>
+  {% if s.plan_name %}<p class="help-plan-name">{{ s.plan_name }}</p>{% endif %}
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro speed_check(s) %}
+<section class="pay-card help-speed-card">
+  <p class="help-speed-kicker">Now check your speed · ಸ್ಪೀಡ್ ನೋಡಿ</p>
+  {{ wifi_prep() }}
+  <a class="pay-btn pay-btn-primary pay-btn-wide help-speed-btn" href="https://www.speedtest.net/" target="_blank" rel="noopener noreferrer">
+    Open speedtest.net ↗
+    <span class="help-kn-inline">ಸ್ಪೀಡ್ ಟೆಸ್ಟ್ ತೆರೆಯಿರಿ</span>
+  </a>
+  {% if s.plan_mbps %}
+  <form method="post" action="/help/s/{{ s.token }}/speed" class="help-speed-form">
+    <label class="pay-label" for="mbps">
+      Download speed shown
+      <span class="help-kn-inline">ತೋರಿಸಿದ ಡೌನ್‌ಲೋಡ್ ಸ್ಪೀಡ್</span>
+    </label>
+    <div class="help-speed-row">
+      <input class="pay-input" id="mbps" name="mbps" type="number" inputmode="decimal"
+             min="0.1" max="10000" step="0.1" required
+             placeholder="Mbps" value="{{ s.tested_mbps_label or '' }}">
+      <button type="submit" class="pay-btn pay-btn-primary">Check</button>
+    </div>
+  </form>
+  {% if s.speed_ok %}
+  <div class="help-speed-verdict is-ok">
+    <p class="help-en">Your internet is working fine with plan {{ s.plan_mbps_label }} Mbps.</p>
+    <p class="help-kn-line">ನಿಮ್ಮ ಇಂಟರ್ನೆಟ್ ಪ್ಲಾನ್ {{ s.plan_mbps_label }} Mbps ನಂತೆ ಸರಿಯಾಗಿ ಕೆಲಸ ಮಾಡುತ್ತಿದೆ.</p>
+    <p class="help-speed-meta">You got {{ s.tested_mbps_label }} Mbps · 80% of plan is {{ s.need_mbps_label }} Mbps</p>
+  </div>
+  {% elif s.speed_ok == false and not s.speed_rebooted %}
+  <div class="help-speed-verdict is-low">
+    <p class="help-en">Speed is much lower than your {{ s.plan_mbps_label }} Mbps plan (you got {{ s.tested_mbps_label }} Mbps).</p>
+    <p class="help-kn-line">ಸ್ಪೀಡ್ ಪ್ಲಾನ್ {{ s.plan_mbps_label }} Mbps ಗಿಂತ ತುಂಬಾ ಕಡಿಮೆ ({{ s.tested_mbps_label }} Mbps).</p>
+    <p class="help-speed-meta">Restart the modem once, then test again. Need at least {{ s.need_mbps_label }} Mbps.</p>
+    <form method="post" action="/help/s/{{ s.token }}/speed-reboot">
+      <button type="submit" class="pay-btn pay-btn-primary pay-btn-wide">
+        1. Restart modem once
+        <span class="help-kn-inline">ಮೋಡೆಮ್ ಒಮ್ಮೆ ರಿಸ್ಟಾರ್ಟ್</span>
+      </button>
+    </form>
+  </div>
+  {% elif s.speed_ok == false and s.speed_rebooted %}
+  <div class="help-speed-verdict is-low">
+    <p class="help-en">Still much lower after the restart ({{ s.tested_mbps_label }} Mbps vs plan {{ s.plan_mbps_label }} Mbps).</p>
+    <p class="help-kn-line">ರಿಸ್ಟಾರ್ಟ್ ನಂತರವೂ ಸ್ಪೀಡ್ ಕಡಿಮೆ ಇದೆ ({{ s.tested_mbps_label }} Mbps).</p>
+    <form method="post" action="/help/s/{{ s.token }}/slow">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-yes">
+        2. Raise complaint — send technician
+        <span class="help-kn-inline">ಕಂಪ್ಲೈಂಟ್ — ಟೆಕ್ನೀಷಿಯನ್ ಕಳುಹಿಸಿ</span>
+      </button>
+    </form>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% endmacro %}

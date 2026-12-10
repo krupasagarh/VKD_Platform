@@ -50,21 +50,42 @@
 </div>
 {% else %}
 <p class="subtle">
-  Collectors turn on Field login each day. You see login time, the live map, and
-  a trail of collection and complaint visits. They do not see that trail.
+  Collectors turn on Field login each day. After 3 hours with no GPS or app
+  activity it turns off — they must turn it on again. The live map shows each
+  collector's own GPS from the last 24 hours — not the office / admin pin.
+  Collection and renewal points are on the day sheet.
 </p>
+{% endif %}
+
+{% if everyone and idle_agents %}
+<div class="flash flash-warn field-idle-alert">
+  <strong>Inactive from 3 hours — Field login off</strong>
+  <ul>
+    {% for a in idle_agents %}
+    <li>
+      <a href="/field/{{ a.id }}?day={{ day }}">{{ a.name }}</a>
+      is inactive from {{ a.idle_label }}
+      {% if a.last_activity_at %} · last seen {{ a.last_activity_at|nice_datetime }}{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
 {% endif %}
 
 {% if everyone %}
 <div class="card field-map-card">
   <div class="card-head">
     <h2>Live map</h2>
-    <span class="subtle">Last GPS from each login</span>
+    <span class="subtle">Collectors only · last 24 hours</span>
   </div>
   {% if map_pins %}
   <div id="field-map" class="field-map" data-pins="{{ map_pins|tojson|e }}"></div>
+  <p class="subtle" style="margin:8px 0 0">
+    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#15803d;vertical-align:middle"></span> Live (last 12 min)
+    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ca8a04;vertical-align:middle;margin-left:10px"></span> Last 24 hours
+  </p>
   {% else %}
-  <div class="empty">No GPS pins yet today. Collectors must allow location in the browser after login.</div>
+  <div class="empty">No collector GPS in the last 24 hours. They must allow location on the phone (Field login or Collect / Renew). Last known pin is still on each agent's card below.</div>
   {% endif %}
 </div>
 {% endif %}
@@ -78,14 +99,15 @@
         <span class="badge">{{ a.username }}</span></h2>
       {% if a.role == 'admin' %}<span class="badge">admin</span>
       {% else %}<span class="badge">collector</span>{% endif %}
-      {% if everyone and a.field_duty_on %}<span class="badge badge-ok">field login</span>
+      {% if everyone and a.idle %}<span class="badge badge-bad">inactive {{ a.idle_label }}</span>
+      {% elif everyone and a.field_duty_on %}<span class="badge badge-ok">field login</span>
       {% elif everyone and a.seen_today %}<span class="badge badge-ok">seen today</span>
       {% elif everyone and a.last_at %}<span class="badge badge-warn">last {{ a.last_at }}</span>
       {% endif %}
       </div>
       <div class="field-agent-actions">
       {% if everyone and a.maps_view %}
-      <a class="btn btn-small" href="{{ a.maps_view }}" target="_blank" rel="noopener">Open in Maps</a>
+      <a class="btn btn-small" href="{{ a.maps_view }}" target="_blank" rel="noopener">{% if a.gps_live %}Live map{% elif a.last_at %}Last GPS {{ a.last_at[:10] }}{% else %}Open in Maps{% endif %}</a>
       {% endif %}
       <a class="btn btn-small" href="/field/{{ a.id }}?day={{ day }}">Day sheet</a>
       </div>
@@ -114,9 +136,10 @@
           {% else %}—{% endif %}
         </div>
         <div class="hint">
-          {% if a.field_duty_at %}Login {{ a.field_duty_at }}{% endif %}
-          {% if a.last_at %}<br>{{ a.last_at }}{% endif %}
-          {% if a.last_source %} · {{ a.last_source }}{% endif %}
+          {% if a.gps_live %}Live now
+          {% elif a.last_at %}{{ a.last_at }}
+          {% else %}No GPS this day{% endif %}
+          {% if a.last_source %} · {{ source_labels.get(a.last_source, a.last_source) }}{% endif %}
           {% if a.accuracy %} · ±{{ a.accuracy|int }} m{% endif %}
         </div>
       </div>
@@ -149,13 +172,15 @@
   pins.forEach(function (p) {
     var lat = Number(p.lat), lng = Number(p.lng);
     if (!isFinite(lat) || !isFinite(lng)) return;
-    var color = p.in_app ? "#15803d" : "#ca8a04";
+    var color = p.gps_live ? "#15803d" : (p.in_app ? "#ca8a04" : "#9ca3af");
     var marker = L.circleMarker([lat, lng], {
       radius: 9, color: "#fff", weight: 2, fillColor: color, fillOpacity: 0.95
     }).addTo(map);
+    var source = p.source || "";
     marker.bindPopup(
       "<strong>" + (p.name || "Agent") + "</strong><br>" +
-      (p.in_app ? "In app now" : (p.last_at || "Last GPS")) +
+      (p.gps_live ? "Live now" : (p.last_at || "Last GPS")) +
+      (source ? "<br>" + source : "") +
       (p.maps_view ? "<br><a href=\"" + p.maps_view + "\" target=\"_blank\" rel=\"noopener\">Open in Maps</a>" : "")
     );
     bounds.push([lat, lng]);

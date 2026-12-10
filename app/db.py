@@ -17,7 +17,7 @@ from typing import Iterator
 from .config import settings
 from .money import now_iso
 
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 57
 
 # Logged-in agent for the current request, so every activity row knows who and where.
 _current_agent_id: contextvars.ContextVar[int | None] = contextvars.ContextVar(
@@ -28,6 +28,19 @@ ACTIVITY_LOCATION_MAX_AGE = timedelta(minutes=20)
 
 def set_current_agent(agent_id: int | None) -> None:
     _current_agent_id.set(int(agent_id) if agent_id else None)
+
+
+_fetch_request: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "vk_fetch_request", default=False
+)
+
+
+def set_fetch_request(flag: bool) -> None:
+    _fetch_request.set(bool(flag))
+
+
+def is_fetch_request() -> bool:
+    return bool(_fetch_request.get())
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS customers (
@@ -509,6 +522,38 @@ CREATE TABLE IF NOT EXISTS bix_history_txns (
 );
 CREATE INDEX IF NOT EXISTS idx_bix_hist_txn_cust ON bix_history_txns(bix_customer_id, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_bix_hist_txn_kind ON bix_history_txns(kind, occurred_at);
+
+CREATE TABLE IF NOT EXISTS walkin_leads (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    phone        TEXT NOT NULL DEFAULT '',
+    address      TEXT NOT NULL DEFAULT '',
+    service      TEXT NOT NULL DEFAULT 'railtel',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    created_by   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_walkin_leads_name ON walkin_leads(name);
+CREATE INDEX IF NOT EXISTS idx_walkin_leads_phone ON walkin_leads(phone);
+CREATE INDEX IF NOT EXISTS idx_walkin_leads_updated ON walkin_leads(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS walkin_estimates (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    lead_id            INTEGER NOT NULL REFERENCES walkin_leads(id) ON DELETE CASCADE,
+    version            INTEGER NOT NULL DEFAULT 1,
+    service            TEXT NOT NULL DEFAULT 'railtel',
+    plan_amount_paise  INTEGER NOT NULL DEFAULT 0,
+    plan_description   TEXT NOT NULL DEFAULT '',
+    address            TEXT NOT NULL DEFAULT '',
+    phone              TEXT NOT NULL DEFAULT '',
+    include_bank       INTEGER NOT NULL DEFAULT 0,
+    extras_json        TEXT NOT NULL DEFAULT '[]',
+    total_paise        INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL,
+    created_by         TEXT NOT NULL DEFAULT '',
+    UNIQUE(lead_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_walkin_estimates_lead ON walkin_estimates(lead_id, version);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -1037,6 +1082,294 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE upstream_jobs ADD COLUMN promise_date TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE bills ADD COLUMN promise_date TEXT NOT NULL DEFAULT ''",
     ),
+    42: (
+        # Fixed complaint type (repo.COMPLAINT_TYPES); '' for free-text complaints.
+        "ALTER TABLE complaints ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category)",
+    ),
+    43: (
+        # Cable lines: points in the order the cable runs from the start of the line.
+        """
+        CREATE TABLE IF NOT EXISTS network_lines (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            area        TEXT NOT NULL DEFAULT '',
+            notes       TEXT NOT NULL DEFAULT '',
+            created_by  TEXT,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS line_points (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            line_id       INTEGER NOT NULL REFERENCES network_lines(id) ON DELETE CASCADE,
+            position      INTEGER NOT NULL,
+            kind          TEXT NOT NULL,              -- 'junction' | 'connection'
+            label         TEXT NOT NULL DEFAULT '',
+            connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE,
+            created_at    TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_line_points_line ON line_points(line_id, position)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_line_points_connection "
+        "ON line_points(connection_id) WHERE connection_id IS NOT NULL",
+        """
+        CREATE TABLE IF NOT EXISTS line_checks (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            complaint_id  INTEGER REFERENCES complaints(id) ON DELETE CASCADE,
+            line_id       INTEGER REFERENCES network_lines(id) ON DELETE SET NULL,
+            connection_id INTEGER REFERENCES connections(id) ON DELETE SET NULL,
+            job_id        INTEGER,
+            status        TEXT NOT NULL DEFAULT 'checking',  -- checking | done | failed | no_line
+            verdict       TEXT NOT NULL DEFAULT '',
+            confidence    TEXT NOT NULL DEFAULT '',
+            summary       TEXT NOT NULL DEFAULT '',
+            plan_json     TEXT,
+            result_json   TEXT,
+            requested_by  TEXT,
+            created_at    TEXT NOT NULL,
+            finished_at   TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_line_checks_complaint ON line_checks(complaint_id)",
+        "CREATE INDEX IF NOT EXISTS idx_line_checks_job ON line_checks(job_id)",
+    ),
+    44: (
+        # How the complaint was fixed (repo.COMPLAINT_FIXES); '' for older free-text fixes.
+        "ALTER TABLE complaints ADD COLUMN resolution_category TEXT NOT NULL DEFAULT ''",
+    ),
+    45: (
+        # Offline AI analyzer: one Railtel online-list fetch, then status checks on
+        # every active line missing from it (for the exact time each went down).
+        """
+        CREATE TABLE IF NOT EXISTS offline_scans (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            status         TEXT NOT NULL,              -- online | checking | done | failed
+            online_job_id  INTEGER,
+            batch_job_ids  TEXT NOT NULL DEFAULT '[]',
+            offline_count  INTEGER,
+            error          TEXT,
+            requested_by   TEXT,
+            created_at     TEXT NOT NULL,
+            finished_at    TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_offline_scans_online_job ON offline_scans(online_job_id)",
+    ),
+    46: (
+        # Hathway fibre network: Office -> paths of nodes -> taps -> customers.
+        # A node's parent is the node before it (or the office); path_name groups a chain.
+        """
+        CREATE TABLE IF NOT EXISTS hw_nodes (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            kind        TEXT NOT NULL DEFAULT 'node',   -- 'office' | 'node'
+            parent_id   INTEGER REFERENCES hw_nodes(id) ON DELETE RESTRICT,
+            path_name   TEXT NOT NULL DEFAULT '',
+            landmark    TEXT NOT NULL DEFAULT '',
+            notes       TEXT NOT NULL DEFAULT '',
+            lat         REAL,
+            lng         REAL,
+            created_by  TEXT,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_hw_nodes_name ON hw_nodes(name COLLATE NOCASE)",
+        "CREATE INDEX IF NOT EXISTS idx_hw_nodes_parent ON hw_nodes(parent_id)",
+        """
+        CREATE TABLE IF NOT EXISTS hw_taps (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            node_id     INTEGER NOT NULL REFERENCES hw_nodes(id) ON DELETE CASCADE,
+            name        TEXT NOT NULL,
+            landmark    TEXT NOT NULL DEFAULT '',
+            lat         REAL,
+            lng         REAL,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_hw_taps_name ON hw_taps(node_id, name COLLATE NOCASE)",
+        """
+        CREATE TABLE IF NOT EXISTS hw_connections (
+            connection_id INTEGER PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE,
+            node_id       INTEGER NOT NULL REFERENCES hw_nodes(id) ON DELETE CASCADE,
+            tap_id        INTEGER REFERENCES hw_taps(id) ON DELETE SET NULL,
+            assigned_by   TEXT,
+            assigned_at   TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_hw_connections_node ON hw_connections(node_id)",
+        "CREATE INDEX IF NOT EXISTS idx_hw_connections_tap ON hw_connections(tap_id)",
+    ),
+    47: (
+        # Node names repeat across paths (every path has its own Node-1).
+        "DROP INDEX IF EXISTS idx_hw_nodes_name",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_hw_nodes_path_name "
+        "ON hw_nodes(path_name COLLATE NOCASE, name COLLATE NOCASE)",
+    ),
+    48: (
+        # Hathway area notices: an outage or planned maintenance on a node, sent to
+        # every active customer after it, then a "restored" message when it is over.
+        """
+        CREATE TABLE IF NOT EXISTS hw_notices (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind         TEXT NOT NULL,                 -- outage | maintenance
+            node_id      INTEGER REFERENCES hw_nodes(id) ON DELETE SET NULL,
+            node_label   TEXT NOT NULL DEFAULT '',
+            area         TEXT NOT NULL DEFAULT '',
+            reason       TEXT NOT NULL DEFAULT '',
+            eta          TEXT NOT NULL DEFAULT '',      -- outage: expected back by
+            starts_at    TEXT NOT NULL DEFAULT '',      -- maintenance window
+            ends_at      TEXT NOT NULL DEFAULT '',
+            status       TEXT NOT NULL DEFAULT 'open',  -- open | closed
+            created_by   TEXT,
+            created_at   TEXT NOT NULL,
+            closed_by    TEXT,
+            closed_at    TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS hw_notice_sends (
+            notice_id    INTEGER NOT NULL REFERENCES hw_notices(id) ON DELETE CASCADE,
+            stage        TEXT NOT NULL,                 -- notice | restored
+            customer_id  INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            phone        TEXT NOT NULL DEFAULT '',
+            status       TEXT NOT NULL DEFAULT 'pending',  -- pending | sent | failed | skipped
+            error        TEXT,
+            sent_at      TEXT,
+            PRIMARY KEY (notice_id, stage, customer_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_hw_notices_status ON hw_notices(status)",
+        # Customer rating after a fix, from the link in the "fixed" WhatsApp.
+        "ALTER TABLE complaints ADD COLUMN rating_token TEXT",
+        "ALTER TABLE complaints ADD COLUMN rating INTEGER",
+        "ALTER TABLE complaints ADD COLUMN rating_comment TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE complaints ADD COLUMN rated_at TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_complaints_rating_token ON complaints(rating_token)",
+    ),
+    49: (
+        # Showcase / limited admin: only customers in assigned agent_areas (and Hathway scope).
+        "ALTER TABLE agents ADD COLUMN limit_to_areas INTEGER NOT NULL DEFAULT 0",
+    ),
+    50: (
+        # New-customer estimates kept for follow-up. Existing customers already have
+        # a customer record; walk-ins do not, so each quote is stored as a lead + revisions.
+        """
+        CREATE TABLE IF NOT EXISTS walkin_leads (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL,
+            phone        TEXT NOT NULL DEFAULT '',
+            address      TEXT NOT NULL DEFAULT '',
+            service      TEXT NOT NULL DEFAULT 'railtel',
+            created_at   TEXT NOT NULL,
+            updated_at   TEXT NOT NULL,
+            created_by   TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_walkin_leads_name ON walkin_leads(name)",
+        "CREATE INDEX IF NOT EXISTS idx_walkin_leads_phone ON walkin_leads(phone)",
+        "CREATE INDEX IF NOT EXISTS idx_walkin_leads_updated ON walkin_leads(updated_at DESC)",
+        """
+        CREATE TABLE IF NOT EXISTS walkin_estimates (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            lead_id            INTEGER NOT NULL REFERENCES walkin_leads(id) ON DELETE CASCADE,
+            version            INTEGER NOT NULL DEFAULT 1,
+            service            TEXT NOT NULL DEFAULT 'railtel',
+            plan_amount_paise  INTEGER NOT NULL DEFAULT 0,
+            plan_description   TEXT NOT NULL DEFAULT '',
+            address            TEXT NOT NULL DEFAULT '',
+            phone              TEXT NOT NULL DEFAULT '',
+            include_bank       INTEGER NOT NULL DEFAULT 0,
+            extras_json        TEXT NOT NULL DEFAULT '[]',
+            total_paise        INTEGER NOT NULL DEFAULT 0,
+            created_at         TEXT NOT NULL,
+            created_by         TEXT NOT NULL DEFAULT '',
+            UNIQUE(lead_id, version)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_walkin_estimates_lead ON walkin_estimates(lead_id, version)",
+    ),
+    51: (
+        "ALTER TABLE agents ADD COLUMN complaints_seen_at TEXT NOT NULL DEFAULT ''",
+    ),
+    52: (
+        # One complaint can cover several customers (area power cut / feeder).
+        """
+        CREATE TABLE IF NOT EXISTS complaint_customers (
+            complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+            customer_id  INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            PRIMARY KEY (complaint_id, customer_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_complaint_customers_customer "
+        "ON complaint_customers(customer_id)",
+        "INSERT OR IGNORE INTO complaint_customers(complaint_id, customer_id) "
+        "SELECT id, customer_id FROM complaints",
+    ),
+    53: (
+        "CREATE INDEX IF NOT EXISTS idx_connections_provider_status "
+        "ON connections(provider, status)",
+        "CREATE INDEX IF NOT EXISTS idx_connections_status_expiry "
+        "ON connections(status, expiry_date)",
+        "CREATE INDEX IF NOT EXISTS idx_jobs_provider_status "
+        "ON upstream_jobs(provider, status)",
+        "CREATE INDEX IF NOT EXISTS idx_complaints_status_resolved "
+        "ON complaints(status, resolved_at)",
+        "CREATE INDEX IF NOT EXISTS idx_payments_collector_paid "
+        "ON payments(collected_agent_id, paid_at)",
+    ),
+    54: (
+        """
+        CREATE TABLE IF NOT EXISTS wa_confirm_queue (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id     INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            connection_id   INTEGER REFERENCES connections(id) ON DELETE SET NULL,
+            job_id          INTEGER REFERENCES upstream_jobs(id) ON DELETE SET NULL,
+            kind            TEXT NOT NULL DEFAULT 'renewed',
+            provider        TEXT NOT NULL DEFAULT '',
+            collect_later   INTEGER NOT NULL DEFAULT 0,
+            requested_by    TEXT NOT NULL DEFAULT '',
+            status          TEXT NOT NULL DEFAULT 'pending',
+            created_at      TEXT NOT NULL,
+            sent_at         TEXT NOT NULL DEFAULT '',
+            sent_via        TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_confirm_job "
+        "ON wa_confirm_queue(job_id) WHERE job_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_wa_confirm_pending "
+        "ON wa_confirm_queue(status, created_at)",
+    ),
+    55: (
+        """
+        CREATE TABLE IF NOT EXISTS line_help_sessions (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            token           TEXT NOT NULL UNIQUE,
+            customer_id     INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            connection_id   INTEGER REFERENCES connections(id) ON DELETE SET NULL,
+            step            TEXT NOT NULL DEFAULT 'checking',
+            red_light       INTEGER,
+            job_id          INTEGER,
+            complaint_id    INTEGER,
+            source          TEXT NOT NULL DEFAULT 'customer',
+            wait_started_at TEXT NOT NULL DEFAULT '',
+            created_at      TEXT NOT NULL,
+            updated_at      TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_line_help_customer "
+        "ON line_help_sessions(customer_id, created_at)",
+    ),
+    56: (
+        "ALTER TABLE line_help_sessions ADD COLUMN tested_mbps REAL",
+    ),
+    57: (
+        "ALTER TABLE line_help_sessions ADD COLUMN speed_rebooted INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE line_help_sessions ADD COLUMN tested_before REAL",
+    ),
 }
 
 _write_lock = threading.Lock()
@@ -1046,6 +1379,12 @@ def _connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    # NORMAL is safe with WAL and skips a fsync on every commit — the main
+    # reason clicks felt sticky when last_seen / duty / nav writes piled up.
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA cache_size=-16000")  # 16 MB page cache
+    conn.execute("PRAGMA mmap_size=67108864")  # 64 MB
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
@@ -1119,9 +1458,11 @@ def _bootstrap_data(conn: sqlite3.Connection) -> None:
     grant_collector_complaints(conn)
     grant_collector_inventory(conn)
     ensure_catalog(conn)
-    ensure_iptv_packages(conn)
-    ensure_iptv_subscriptions(conn)
-    ensure_ott_packages(conn)
+    # Hathway showcase demo: keep the DB free of auto-seeded IPTV/OTT sample rows.
+    if get_setting(conn, "demo_hathway_slice", "") != "1":
+        ensure_iptv_packages(conn)
+        ensure_iptv_subscriptions(conn)
+        ensure_ott_packages(conn)
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_bills_followup ON bills(collect_later, status)"
@@ -1188,6 +1529,10 @@ def log_activity(
     connection_id: int | None = None,
     meta_json: str | None = None,
     agent_id: int | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    loc_accuracy: float | None = None,
+    loc_at: str | None = None,
 ) -> None:
     actor = actor or settings.operator
     live_agent = _current_agent_id.get()
@@ -1198,7 +1543,12 @@ def log_activity(
             (actor, actor),
         ).fetchone()
         agent_id = int(row[0]) if row else None
-    loc = _activity_location(conn, agent_id, live=bool(live_agent and live_agent == agent_id), meta_json=meta_json)
+    if lat is not None and lng is not None:
+        loc = (lat, lng, loc_accuracy, loc_at or now_iso())
+    else:
+        loc = _activity_location(
+            conn, agent_id, live=bool(live_agent and live_agent == agent_id), meta_json=meta_json
+        )
     conn.execute(
         "INSERT INTO activity_log(at, actor, kind, customer_id, connection_id, message, meta_json, "
         "agent_id, lat, lng, loc_accuracy, loc_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1219,7 +1569,8 @@ def _activity_location(
             cutoff = (datetime.now() - ACTIVITY_LOCATION_MAX_AGE).strftime("%Y-%m-%d %H:%M:%S")
             row = conn.execute(
                 "SELECT lat, lng, accuracy, recorded_at FROM agent_locations "
-                "WHERE agent_id = ? AND recorded_at >= ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                "WHERE agent_id = ? AND recorded_at >= ? AND COALESCE(source, '') != 'house' "
+                "ORDER BY recorded_at DESC, id DESC LIMIT 1",
                 (agent_id, cutoff),
             ).fetchone()
             return tuple(row) if row else none

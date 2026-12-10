@@ -140,6 +140,10 @@ PERMANENT_ERROR_PATTERNS = (
     "not expired yet",
     "still active until",
     "top-up was not started",
+    "too low to top up",
+    "insufficient",
+    "lower than renewal",
+    "recharge the partner wallet",
 )
 
 

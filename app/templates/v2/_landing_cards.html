@@ -3,7 +3,7 @@
 ₹{{ (paise|rupees).split('.')[0] }}
 {%- endmacro %}
 
-{% macro landing_cards(stats, can, fixed_provider=none, hide_collection=false, nav=none, collector_stats=none) %}
+{% macro landing_cards(stats, can, fixed_provider=none, hide_collection=false, nav=none, collector_stats=none, is_admin=false) %}
 {% set rt = stats.railtel %}
 {% set hw = stats.hathway %}
 {% set iptv = stats.iptv %}
@@ -25,6 +25,9 @@
 {% set show_svc = (can('customers_view') or can('providers') or can('payments') or can('portal_actions')) and (not fixed_provider or fixed_provider in ['railtel', 'hathway']) %}
 {% set show_money = can('payments') or collector_stats %}
 {% set show_work = can('customers_view') or can('payments') %}
+{% set cmp = stats.get('complaints') or {} %}
+{% set show_cmp = can('complaints') %}
+{% set wa_n = stats.get('wa_confirms') or 0 %}
 
 <div class="v2-home">
 
@@ -36,7 +39,7 @@
 
   {% if show_today %}
   <section class="v2-home-today">
-    <div class="v2-sec-title">Today</div>
+    <div class="v2-sec-title">Expiry / Renewal</div>
     <div class="v2-tiles v2-tiles-2">
       <a class="v2-tile" href="/v2/expiring-today{% if fixed_provider %}?provider={{ fixed_provider }}{% endif %}">
         <div class="v2-tile-num{% if ex.customers %} is-warn{% endif %}">{{ ex.customers or 0 }}</div>
@@ -68,29 +71,56 @@
   {% if show_money %}
   <section class="v2-home-money">
     <div class="v2-sec-title">Money</div>
-    <div class="v2-tiles v2-tiles-3">
+    <div class="v2-tiles v2-tiles-3{% if is_admin %} v2-tiles-has-fina{% endif %}">
+      {% if can('payments') or can('customers_view') %}
+      <a class="v2-tile" href="/v2/collect-cash">
+        <div class="v2-tile-num">₹</div>
+        <div class="v2-tile-label">Collect cash</div>
+        <div class="v2-tile-hint">name or phone · no list</div>
+      </a>
+      {% endif %}
       <a class="v2-tile" href="{{ collected_href }}">
         <div class="v2-tile-num is-ok">{{ inr_tile(collected_paise) }}</div>
         <div class="v2-tile-label">Today's collection</div>
       </a>
+      {% if is_admin %}
+      <a class="v2-tile v2-tile-fina" href="/fin_analysis">
+        <div class="v2-tile-num">Fin-A</div>
+        <div class="v2-tile-label">This month</div>
+      </a>
+      {% endif %}
       <a class="v2-tile" href="{{ month_href }}">
         <div class="v2-tile-num">{{ inr_tile(month_paise) }}</div>
         <div class="v2-tile-label">Monthly collection</div>
       </a>
+      {% if is_admin %}
+      <button type="button" class="v2-tile v2-tile-balance v2-tile-balance-hold" aria-label="Total Balance. Hold to view.">
+        <div class="v2-tile-num{% if stats.outstanding_paise %} is-warn{% endif %}">
+          <span class="v2-balance-hidden" aria-hidden="true">••••</span>
+          <span class="v2-balance-value" hidden>{{ inr_tile(stats.outstanding_paise or 0) }}</span>
+        </div>
+        <div class="v2-tile-label">Total Balance</div>
+        <div class="v2-tile-hint">Hold to view</div>
+      </button>
+      {% else %}
       <a class="v2-tile v2-tile-balance" href="{{ pending_href }}">
         <div class="v2-tile-num{% if stats.outstanding_paise %} is-warn{% endif %}">{{ inr_tile(stats.outstanding_paise or 0) }}</div>
         <div class="v2-tile-label">Total Balance</div>
         {% if collector_stats %}<div class="v2-tile-hint">assigned customers</div>{% endif %}
       </a>
+      {% endif %}
     </div>
   </section>
   {% endif %}
 
   {% if show_work %}
-  <section class="v2-home-work">
+  <details class="v2-home-fold v2-home-work" data-fold-key="followup" open>
     {% set adv = stats.get('advance_paid') or {} %}
-    <div class="v2-sec-title">Follow-up</div>
-    <div class="v2-tiles v2-tiles-3">
+    <summary class="v2-sec-title">
+      <span>Follow-up</span>
+      <span class="v2-home-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-tiles v2-tiles-4">
       <a class="v2-tile" href="{{ followup_href }}">
         <div class="v2-tile-num{% if ur.customers %} is-warn{% endif %}">{{ ur.customers or 0 }}</div>
         <div class="v2-tile-label">Renewed, not paid</div>
@@ -99,7 +129,15 @@
       <a class="v2-tile" href="/v2/advance-paid">
         <div class="v2-tile-num{% if adv.connections %} is-warn{% endif %}">{{ adv.customers or 0 }}</div>
         <div class="v2-tile-label">Advance paid</div>
-        <div class="v2-tile-hint">expired · renew now</div>
+        <div class="v2-tile-hint">expired · Hathway auto after midnight</div>
+      </a>
+      {% set aa = stats.get('advance_auto') or {} %}
+      <a class="v2-tile" href="/v2/advance-renewals">
+        <div class="v2-tile-num{% if aa.failed_today %} is-bad{% elif aa.pending or aa.done_today %} is-warn{% endif %}">{{ (aa.done_today or 0) }}</div>
+        <div class="v2-tile-label">Advance renewals</div>
+        <div class="v2-tile-hint">
+          {% if aa.pending %}{{ aa.pending }} waiting{% elif aa.failed_today %}{{ aa.failed_today }} failed{% else %}auto · done today{% endif %}
+        </div>
       </a>
       <a class="v2-tile" href="{{ faulty_href }}">
         <div class="v2-tile-num{% if stats.faulty_customers %} is-bad{% endif %}">{{ stats.faulty_customers or 0 }}</div>
@@ -107,12 +145,61 @@
         <div class="v2-tile-hint">expired and still unpaid</div>
       </a>
     </div>
-  </section>
+  </details>
+  {% endif %}
+
+  {% if is_admin %}
+  <details class="v2-home-fold v2-home-wa{% if wa_n %} is-alert-open{% endif %}"
+           data-fold-key="wa-confirm" {% if wa_n %}open{% endif %}>
+    <summary class="v2-sec-title">
+      <span class="v2-fold-label">
+        <span>WhatsApp confirmation</span>
+        {% if wa_n %}<span class="v2-led v2-led-wa" title="Renewal messages waiting to send"></span>{% endif %}
+      </span>
+      <span class="v2-home-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-tiles v2-tiles-2">
+      <a class="v2-tile" href="/v2/wa-confirmations">
+        <div class="v2-tile-num{% if wa_n %} is-warn{% endif %}">{{ wa_n }}</div>
+        <div class="v2-tile-label">Pending</div>
+        <div class="v2-tile-hint">{% if wa_n %}renewal message not sent{% else %}all sent{% endif %}</div>
+      </a>
+    </div>
+  </details>
+  {% endif %}
+
+  {% if show_cmp %}
+  <details class="v2-home-fold v2-home-complaints{% if cmp.led_open %} is-alert-open{% endif %}{% if cmp.led_fixed %} is-alert-fixed{% endif %}"
+           data-fold-key="complaints" {% if cmp.led_open or cmp.led_fixed %}open{% endif %}>
+    <summary class="v2-sec-title">
+      <span class="v2-fold-label">
+        <span>Complaints</span>
+        {% if cmp.led_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
+        {% if cmp.led_fixed %}<span class="v2-led v2-led-fixed" title="Just solved"></span>{% endif %}
+      </span>
+      <span class="v2-home-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-tiles v2-tiles-2">
+      <a class="v2-tile" href="{{ cmp.open_href or '/complaints' }}">
+        <div class="v2-tile-num{% if cmp.open %} is-bad{% endif %}">{{ cmp.open or 0 }}</div>
+        <div class="v2-tile-label">Unsolved</div>
+        <div class="v2-tile-hint">{% if cmp.open %}open now{% else %}all clear{% endif %}</div>
+      </a>
+      <a class="v2-tile" href="{{ cmp.solved_href or '/complaints?status=fixed' }}">
+        <div class="v2-tile-num{% if cmp.led_fixed %} is-ok{% endif %}">{{ cmp.solved_today or 0 }}</div>
+        <div class="v2-tile-label">Solved</div>
+        <div class="v2-tile-hint">today{% if cmp.new_fixed %} · {{ cmp.new_fixed }} new{% endif %}</div>
+      </a>
+    </div>
+  </details>
   {% endif %}
 
   {% if show_svc %}
-  <section class="v2-home-services">
-    <div class="v2-sec-title">Services</div>
+  <details class="v2-home-fold v2-home-services" data-fold-key="services" open>
+    <summary class="v2-sec-title">
+      <span>Services</span>
+      <span class="v2-home-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
     <div class="v2-tiles v2-tiles-svc">
       {% if (not fixed_provider or fixed_provider == 'railtel') and (can('customers_view') or can('providers') or can('payments')) %}
       <a class="v2-tile" href="/v2/railtel-online">
@@ -157,25 +244,7 @@
       </a>
       {% endif %}
     </div>
-  </section>
-  {% endif %}
-
-  {% set ua = stats.get('unassigned') or {} %}
-  {% if ua %}
-  <section class="v2-home-unassigned">
-    <div class="v2-sec-title">Un-assigned customers</div>
-    <div class="v2-tiles v2-tiles-2">
-      {% for prov in ['hathway', 'railtel'] %}
-        {% if prov in ua and (not fixed_provider or fixed_provider == prov) %}
-      <a class="v2-tile" href="/v2/customers?view=unassigned&provider={{ prov }}">
-        <div class="v2-tile-num{% if ua[prov] %} is-warn{% endif %}">{{ ua[prov] }}</div>
-        <div class="v2-tile-label">{{ 'Hathway' if prov == 'hathway' else 'Railtel' }}</div>
-        <div class="v2-tile-hint">Un-assigned customers</div>
-      </a>
-        {% endif %}
-      {% endfor %}
-    </div>
-  </section>
+  </details>
   {% endif %}
 
   <section class="v2-home-unassigned">

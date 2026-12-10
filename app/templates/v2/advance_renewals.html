@@ -1,0 +1,132 @@
+{% extends "v2/base.html" %}
+{% set active = "advance" %}
+{% block title %}Advance renewals · VK Digital{% endblock %}
+
+{% block header %}
+<header class="v2-header">
+  <div class="v2-header-top">
+    <a class="v2-back" href="/v2/" aria-label="Back">←</a>
+    <div class="v2-header-main">
+      <div class="v2-route">Advance renewals</div>
+      <div class="v2-subline">
+        Hathway · paid early · auto renew after expiry
+      </div>
+    </div>
+    {% if can('portal_actions') %}
+    <a class="v2-pill-btn v2-pill-gold" href="/v2/advance-renewals?period={{ period }}&run=1">Run now</a>
+    {% endif %}
+  </div>
+</header>
+{% endblock %}
+
+{% block content %}
+{% set periods = [
+  ('today', 'Today'),
+  ('month', 'This month'),
+  ('last', 'Last month'),
+  ('all', 'All'),
+] %}
+<div class="v2-cust-row" role="tablist" aria-label="Period" style="padding:10px 14px 0">
+  {% for key, label in periods %}
+  <a href="/v2/advance-renewals?period={{ key }}" class="v2-chip {% if period == key %}on{% endif %}">{{ label }}</a>
+  {% endfor %}
+</div>
+
+<div class="v2-stats" style="padding:10px 14px">
+  <div class="v2-stat">
+    <div class="v2-stat-num">{{ stats.done_today or 0 }}</div>
+    <div class="v2-stat-label">Done today</div>
+  </div>
+  <div class="v2-stat">
+    <div class="v2-stat-num{% if stats.failed_today %} is-bad{% endif %}">{{ stats.failed_today or 0 }}</div>
+    <div class="v2-stat-label">Failed today</div>
+  </div>
+  <div class="v2-stat">
+    <div class="v2-stat-num{% if stats.pending %} is-warn{% endif %}">{{ stats.pending or 0 }}</div>
+    <div class="v2-stat-label">Waiting</div>
+  </div>
+  <div class="v2-stat">
+    <div class="v2-stat-num">{{ stats.in_flight or 0 }}</div>
+    <div class="v2-stat-label">In queue</div>
+  </div>
+</div>
+
+<p class="v2-page-note">
+  After midnight on expiry, the platform renews Hathway automatically when advance
+  credit is already on the account, then WhatsApps the customer. No confirm tap needed.
+</p>
+
+{% if pending %}
+<div class="v2-sec-title" style="padding:0 14px">Waiting for auto-renew</div>
+<div class="v2-feed">
+  {% for item in pending %}
+  <article class="v2-card v2-card-customer">
+    <div class="v2-card-top">
+      <div class="v2-avatar v2-avatar-warn" aria-hidden="true">{{ (item.customer_name or "?")[:1]|upper }}</div>
+      <div class="v2-card-info">
+        <h3 class="v2-card-name"><a href="/customers/{{ item.customer_id }}">{{ item.customer_name }}</a></h3>
+        <div class="v2-muted" style="font-size:12px;margin-top:2px">
+          Hathway{% if item.upstream_id %} · <span class="mono">{{ item.upstream_id }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="v2-card-timing v2-card-timing-warn">
+        <div><strong>Expired</strong></div>
+        <div>{{ item.effective_expiry|nice_date }}</div>
+      </div>
+    </div>
+    <div class="v2-facts">
+      <div class="v2-fact">
+        <div class="v2-fact-label">Advance</div>
+        <div class="v2-fact-value"><strong>₹{{ item.credit_paise|rupees }}</strong></div>
+      </div>
+      <div class="v2-fact">
+        <div class="v2-fact-label">Plan</div>
+        <div class="v2-fact-value">{{ item.package_name or "—" }}</div>
+      </div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="v2-sec-title" style="padding:8px 14px 0">Auto-renew jobs</div>
+{% if jobs %}
+<div class="v2-feed">
+  {% for j in jobs %}
+  <article class="v2-card">
+    <div class="v2-card-top">
+      <div class="v2-avatar{% if j.status == 'done' %}{% elif j.status == 'failed' %} v2-avatar-bad{% else %} v2-avatar-amber{% endif %}" aria-hidden="true">{{ (j.customer_name or "?")[:1]|upper }}</div>
+      <div class="v2-card-info">
+        <h3 class="v2-card-name"><a href="/customers/{{ j.customer_id }}">{{ j.customer_name }}</a></h3>
+        <div class="v2-muted" style="font-size:12px;margin-top:2px">
+          {% if j.upstream_id %}<span class="mono">{{ j.upstream_id }}</span> · {% endif %}
+          job #{{ j.id }}
+        </div>
+      </div>
+      <div class="v2-card-timing{% if j.status == 'done' %} v2-card-timing-good{% elif j.status == 'failed' %} v2-card-timing-bad{% else %} v2-card-timing-amber{% endif %}">
+        <div><strong>{{ j.status }}</strong></div>
+        <div>{{ (j.completed_at or j.created_at)|nice_datetime }}</div>
+      </div>
+    </div>
+    {% if j.error %}
+    <div class="v2-facts">
+      <div class="v2-fact">
+        <div class="v2-fact-label">Error</div>
+        <div class="v2-fact-value" style="color:#b91c1c">{{ j.error }}</div>
+      </div>
+    </div>
+    {% endif %}
+    <div class="v2-card-foot">
+      <a class="v2-cta v2-cta-compact v2-cta-secondary" href="/jobs/{{ j.id }}">Job</a>
+      <a class="v2-cta v2-cta-compact v2-cta-secondary" href="/customers/{{ j.customer_id }}">Customer</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="v2-empty">
+  <h2>No auto-renews in this period</h2>
+  <p>When an advance-paid Hathway expiry hits, jobs show up here.</p>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,91 @@
+{% extends "v2/base.html" %}
+{% set active = "home" %}
+{% block title %}WhatsApp confirmation · VK Digital{% endblock %}
+
+{% block header %}
+<header class="v2-header">
+  <div class="v2-header-top">
+    <a class="v2-back" href="/v2/" aria-label="Back">←</a>
+    <div class="v2-header-main">
+      <div class="v2-route">WhatsApp confirmation</div>
+      <div class="v2-subline">
+        {{ rows|length }} renewal{{ "s" if rows|length != 1 else "" }} waiting to send
+      </div>
+    </div>
+  </div>
+</header>
+{% endblock %}
+
+{% block content %}
+<p class="v2-page-note">
+  These renewals finished while you were out. Send from this phone, or from the office laptop. Agents still send automatically from the laptop.
+</p>
+
+{% if rows %}
+<div class="v2-feed">
+  {% for item in rows %}
+  <article class="v2-card v2-card-customer">
+    <div class="v2-card-top">
+      <div class="v2-avatar" aria-hidden="true">{{ (item.customer_name or "?")[:1]|upper }}</div>
+      <div class="v2-card-info">
+        <h3 class="v2-card-name"><a href="/customers/{{ item.customer_id }}">{{ item.customer_name }}</a></h3>
+        <div class="v2-muted" style="font-size:12px">
+          {{ provider_labels.get(item.provider, item.provider or "Service") }}
+          {% if item.upstream_id %} · <span class="mono">{{ item.upstream_id }}</span>{% endif %}
+        </div>
+        {% if item.package_name %}<div class="v2-muted" style="font-size:12px">{{ item.package_name }}</div>{% endif %}
+      </div>
+      <div class="v2-card-timing">
+        <div class="v2-timing-pill">{{ "Later" if item.collect_later else "Renewed" }}</div>
+        <div>{{ item.created_at|nice_datetime }}</div>
+      </div>
+    </div>
+    <div class="v2-card-foot v2-card-foot--actions">
+      {% if item.phone and item.wa_url %}
+      <div class="v2-action-bar">
+        <a class="v2-action v2-action-collect" href="{{ item.wa_url }}" target="_blank" rel="noopener"
+           data-wa-mark="/v2/wa-confirmations/{{ item.id }}/phone">This phone</a>
+        <form class="v2-inline-form" method="post" action="/v2/wa-confirmations/{{ item.id }}/office">
+          <button class="v2-action" type="submit">Office WhatsApp</button>
+        </form>
+        <form class="v2-inline-form" method="post" action="/v2/wa-confirmations/{{ item.id }}/skip">
+          <button class="v2-action v2-action-later" type="submit">Skip</button>
+        </form>
+      </div>
+      {% else %}
+      <div class="v2-muted" style="padding:8px 12px">No phone on this customer.
+        <a href="/customers/{{ item.customer_id }}">Add a number</a>
+      </div>
+      <form method="post" action="/v2/wa-confirmations/{{ item.id }}/skip" style="padding:0 12px 12px">
+        <button class="v2-action v2-action-later" type="submit">Skip</button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="v2-empty">
+  <h2>All caught up</h2>
+  <p>No renewal confirmations waiting. New admin renews will land here after the job succeeds.</p>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  document.querySelectorAll("[data-wa-mark]").forEach(function (link) {
+    link.addEventListener("click", function () {
+      var card = link.closest("article");
+      fetch(link.getAttribute("data-wa-mark"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "fetch", "Accept": "application/json" }
+      }).catch(function () {});
+      if (card) card.remove();
+    });
+  });
+})();
+</script>
+{% endblock %}

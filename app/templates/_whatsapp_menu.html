@@ -1,13 +1,15 @@
 {% from "_wa_icon.html" import wa_icon %}
 {% from "_wa_send_now.html" import wa_send_now_item, wa_menu_divider %}
-{% macro whatsapp_menu(name, phone, provider=None, providers_csv=None, compact=false, label="WhatsApp", customer_id=None) %}
+{% macro whatsapp_menu(name, phone, provider=None, providers_csv=None, compact=false, label="WhatsApp", customer_id=None, expiry=None) %}
 {% set prov = provider or ((providers_csv or "").split(",")[0]|trim if providers_csv else "") %}
 {% set csv = providers_csv %}
 {% set wa_payment = whatsapp_renew_followup_url(name, phone, prov, csv) %}
-{% set wa_renewal = whatsapp_expired_url(name, phone, prov, csv) %}
+{% set wa_renewal = whatsapp_expired_url(name, phone, prov, csv, expiry) %}
 {% set wa_confirm = payment_received_whatsapp_url(name, phone, prov, csv) %}
-{% set send_now = wa_auto_send and customer_id and (wa_payment or wa_renewal or wa_confirm) %}
-{% if wa_payment or wa_renewal or wa_confirm %}
+{% set has_rt = prov == 'railtel' or 'railtel' in (csv or '') %}
+{% set wa_line = whatsapp_line_help_url(name, phone) if has_rt else none %}
+{% set send_now = wa_auto_send and customer_id and (wa_payment or wa_renewal or wa_confirm or wa_line) %}
+{% if wa_payment or wa_renewal or wa_confirm or wa_line %}
 <details class="wa-menu{% if compact %} wa-menu-compact wa-menu-icon{% endif %}">
   <summary class="wa-menu-toggle" title="WhatsApp this customer"{% if compact %} aria-label="WhatsApp"{% endif %}>
     {{ wa_icon(16) }}{% if not compact %} {{ label }}{% endif %}
@@ -17,6 +19,7 @@
     {{ wa_send_now_item(customer_id, "reminder", "Payment reminder") }}
     {{ wa_send_now_item(customer_id, "expired", "Renewal reminder") }}
     {{ wa_send_now_item(customer_id, "payment", "Payment confirmation") }}
+    {% if wa_line %}{{ wa_send_now_item(customer_id, "line_help", "Line down helper") }}{% endif %}
     {{ wa_menu_divider("Edit in WhatsApp first") }}
     {% endif %}
     {% if wa_payment %}
@@ -32,6 +35,11 @@
     {% if wa_confirm %}
     <a class="wa-menu-item" href="{{ wa_confirm }}" target="_blank" rel="noopener">
       <span class="wa-menu-item-label">Payment confirmation</span>
+    </a>
+    {% endif %}
+    {% if wa_line %}
+    <a class="wa-menu-item" href="{{ wa_line }}" target="_blank" rel="noopener">
+      <span class="wa-menu-item-label">Line down helper</span>
     </a>
     {% endif %}
   </div>

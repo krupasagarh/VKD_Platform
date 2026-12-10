@@ -1,5 +1,5 @@
 {% from "_customer_area.html" import customer_area_cell %}
-{% from "_whatsapp_expired_reminder.html" import whatsapp_expired_reminder %}
+{% from "_expiry_followup_actions.html" import expiry_followup_actions %}
 {% from "_check_status_btn.html" import check_status_btn %}
 {% from "_hathway_pack.html" import hathway_pack_line %}
 {% macro expired_yesterday_card(item, provider_labels, can, areas=[], next_url="") %}
@@ -60,13 +60,7 @@
   </div>
 
   <div class="v2-card-foot v2-card-foot--actions">
-    <div class="v2-muted" style="font-size:12px">Expired yesterday</div>
-    <div class="v2-card-foot-actions v2-customer-actions">
-      {% if can('customer_whatsapp') %}
-      {{ whatsapp_expired_reminder(name, phone, provider, item.providers, compact=true, customer_id=cid, connection_id=item.id) }}
-      {% endif %}
-      <a class="v2-cta v2-cta-compact v2-cta-collect" href="/customers/{{ cid }}#collect">Collect</a>
-    </div>
+    {{ expiry_followup_actions(item, name, phone, provider, item.providers, can, next_url, when="expired") }}
   </div>
 </article>
 {% endmacro %}

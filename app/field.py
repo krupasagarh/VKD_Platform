@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import datetime, timedelta
 
 from .money import now_iso, parse_datetime, today
+
+DUTY_IDLE_HOURS = 3
+_last_idle_sweep = 0.0
 
 SOURCE_LABELS = {
     "ping": "GPS ping",
     "house": "House pin",
     "payment": "Collected payment",
+    "renewal": "Portal renew",
     "complaint": "Complaint visit",
     "manual": "Shared location",
 }
-
 
 def needs_field_duty(agent: dict | None) -> bool:
     """Collectors must tap Field login before collecting / fixing. Admin is exempt."""
@@ -22,15 +26,52 @@ def needs_field_duty(agent: dict | None) -> bool:
     return (agent.get("role") or "") != "admin"
 
 
+def last_duty_activity_at(agent: dict | None, extra: str = "") -> str:
+    if not agent:
+        extra = (extra or "").strip()
+        return extra
+    stamps = [
+        (agent.get("last_seen_at") or "").strip(),
+        (agent.get("field_duty_at") or "").strip(),
+        (extra or "").strip(),
+    ]
+    return max((stamp for stamp in stamps if stamp), default="")
+
+
+def idle_seconds(stamp: str) -> float | None:
+    parsed = parse_datetime((stamp or "").strip())
+    if parsed is None:
+        return None
+    return (datetime.now() - parsed).total_seconds()
+
+
+def format_idle_hours(seconds: float) -> str:
+    hours = max(1, int(seconds // 3600))
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
 def is_field_duty_on(agent: dict | None) -> bool:
     if not agent or not agent.get("field_duty_on"):
         return False
     started = (agent.get("field_duty_at") or "")[:10]
-    return started == today().strftime("%Y-%m-%d")
+    if started != today().strftime("%Y-%m-%d"):
+        return False
+    secs = idle_seconds(last_duty_activity_at(agent))
+    if secs is None:
+        return False
+    return secs < DUTY_IDLE_HOURS * 3600
+
+
+def idle_sweep_due() -> bool:
+    return time.monotonic() - _last_idle_sweep >= 60
+
+
+def duty_needs_expire(agent: dict | None) -> bool:
+    return bool(agent and agent.get("field_duty_on") and not is_field_duty_on(agent))
 
 
 def expire_stale_duty(conn: sqlite3.Connection, agent: dict | None) -> dict | None:
-    """Field login is for today only — yesterday’s toggle is off."""
+    """Field login is for today only, and turns off after 3 hours idle."""
     if not agent or not agent.get("field_duty_on"):
         return agent
     if is_field_duty_on(agent):
@@ -43,7 +84,45 @@ def expire_stale_duty(conn: sqlite3.Connection, agent: dict | None) -> dict | No
     except sqlite3.OperationalError:
         return agent
     agent["field_duty_on"] = False
+    from . import auth
+
+    auth.invalidate_agent_cache(int(agent["id"]))
     return agent
+
+
+def expire_idle_duties(conn: sqlite3.Connection) -> int:
+    """Turn off Field login for every collector idle 3+ hours or left on from yesterday."""
+    try:
+        rows = conn.execute(
+            "SELECT id, role, active, last_seen_at, field_duty_on, field_duty_at "
+            "FROM agents WHERE active = 1 AND field_duty_on = 1"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return 0
+    turned_off = 0
+    for row in rows:
+        agent = {
+            "id": int(row["id"]),
+            "role": row["role"] or "",
+            "active": bool(row["active"]),
+            "last_seen_at": (row["last_seen_at"] or "").strip(),
+            "field_duty_on": True,
+            "field_duty_at": (row["field_duty_at"] or "").strip(),
+        }
+        expire_stale_duty(conn, agent)
+        if not agent.get("field_duty_on"):
+            turned_off += 1
+    return turned_off
+
+
+def maybe_expire_idle_duties(conn: sqlite3.Connection) -> None:
+    """Sweep idle Field logins about once a minute on any signed-in request."""
+    global _last_idle_sweep
+    now = time.monotonic()
+    if now - _last_idle_sweep < 60:
+        return
+    _last_idle_sweep = now
+    expire_idle_duties(conn)
 
 
 def set_field_duty(conn: sqlite3.Connection, agent_id: int, on: bool) -> str:
@@ -58,6 +137,9 @@ def set_field_duty(conn: sqlite3.Connection, agent_id: int, on: bool) -> str:
             "UPDATE agents SET field_duty_on = 0 WHERE id = ?",
             (int(agent_id),),
         )
+    from . import auth
+
+    auth.invalidate_agent_cache(int(agent_id))
     return stamp
 
 
@@ -129,16 +211,21 @@ def record_location(
     source = (source or "ping").strip().lower() or "ping"
     if source == "ping":
         last = conn.execute(
-            "SELECT id, recorded_at FROM agent_locations "
+            "SELECT id, recorded_at, source FROM agent_locations "
             "WHERE agent_id = ? ORDER BY id DESC LIMIT 1",
             (agent_id,),
         ).fetchone()
-        if last and _seconds_apart(last["recorded_at"], when) < 90:
+        if (
+            last
+            and (last["source"] or "") == "ping"
+            and _seconds_apart(last["recorded_at"], when) < 90
+        ):
             conn.execute(
                 "UPDATE agent_locations SET lat = ?, lng = ?, accuracy = ?, "
                 "recorded_at = ? WHERE id = ?",
                 (lat, lng, accuracy, when, last["id"]),
             )
+            _touch_seen(conn, agent_id, when)
             return int(last["id"])
     cursor = conn.execute(
         "INSERT INTO agent_locations(agent_id, customer_id, lat, lng, accuracy, source, recorded_at) "
@@ -156,7 +243,18 @@ def record_location(
             )
         except sqlite3.OperationalError:
             pass
+    _touch_seen(conn, agent_id, when)
     return int(cursor.lastrowid)
+
+
+def _touch_seen(conn: sqlite3.Connection, agent_id: int, stamp: str | None = None) -> None:
+    try:
+        conn.execute(
+            "UPDATE agents SET last_seen_at = ? WHERE id = ?",
+            (stamp or now_iso(), int(agent_id)),
+        )
+    except sqlite3.OperationalError:
+        pass
 
 
 def record_visit(
@@ -169,33 +267,20 @@ def record_visit(
     accuracy: float | None = None,
     source: str = "payment",
 ) -> int | None:
-    """Prefer live GPS; otherwise mark the agent at the customer's house pin."""
-    if not agent_id:
-        return None
-    if lat is not None and lng is not None:
-        return record_location(
-            conn,
-            agent_id=agent_id,
-            lat=lat,
-            lng=lng,
-            accuracy=accuracy,
-            source=source,
-            customer_id=customer_id,
-        )
-    if not customer_id:
-        return None
-    house = conn.execute(
-        "SELECT lat, lng FROM customers WHERE id = ? AND lat IS NOT NULL AND lng IS NOT NULL",
-        (customer_id,),
-    ).fetchone()
-    if house is None:
+    """Store the agent's live GPS for a collection, renew, or complaint visit.
+
+    Do not fall back to the customer's house pin — that pin is often saved from
+    the office and would show every agent at the admin's location.
+    """
+    if not agent_id or lat is None or lng is None:
         return None
     return record_location(
         conn,
         agent_id=agent_id,
-        lat=float(house["lat"]),
-        lng=float(house["lng"]),
-        source="house",
+        lat=lat,
+        lng=lng,
+        accuracy=accuracy,
+        source=source,
         customer_id=customer_id,
     )
 
@@ -285,8 +370,11 @@ def agent_summaries(
     for agent in agents:
         aid = int(agent["id"])
         last = conn.execute(
-            "SELECT * FROM agent_locations WHERE agent_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
-            (aid,),
+            "SELECT * FROM agent_locations WHERE agent_id = ? "
+            "AND COALESCE(source, '') != 'house' "
+            "AND recorded_at >= ? AND recorded_at <= ? "
+            "ORDER BY recorded_at DESC, id DESC LIMIT 1",
+            (aid, start, end),
         ).fetchone()
         pay = conn.execute(
             "SELECT COALESCE(SUM(amount_paise), 0) AS paise, COUNT(*) AS n FROM payments "
@@ -327,10 +415,41 @@ def agent_summaries(
             last_login_at = (agent["last_login_at"] or "").strip()
             last_seen_at = (agent["last_seen_at"] or "").strip()
             duty_at = (agent["field_duty_at"] or "").strip()
-            duty_on = bool(agent["field_duty_on"]) and duty_at[:10] == day
+            if day == today().strftime("%Y-%m-%d"):
+                duty_on = is_field_duty_on(
+                    {
+                        "field_duty_on": bool(agent["field_duty_on"]),
+                        "field_duty_at": duty_at,
+                        "last_seen_at": last_seen_at,
+                    }
+                )
+            else:
+                duty_on = bool(agent["field_duty_on"]) and duty_at[:10] == day
         except (KeyError, IndexError):
             pass
-        in_app = duty_on and _is_recent(last_seen_at, minutes=12)
+        gps_live = bool(
+            last_at
+            and _is_recent(last_at, minutes=12)
+            and (agent["role"] or "") != "admin"
+        )
+        in_app = gps_live or (duty_on and _is_recent(last_seen_at, minutes=12))
+        last_activity_at = last_duty_activity_at(
+            {"last_seen_at": last_seen_at, "field_duty_at": duty_at},
+            last_at,
+        )
+        idle = False
+        idle_hours = 0
+        idle_label = ""
+        if (
+            (agent["role"] or "") != "admin"
+            and day == today().strftime("%Y-%m-%d")
+            and duty_at[:10] == day
+        ):
+            secs = idle_seconds(last_activity_at)
+            if secs is not None and secs >= DUTY_IDLE_HOURS * 3600:
+                idle = True
+                idle_hours = int(secs // 3600)
+                idle_label = format_idle_hours(secs)
         item = {
             "id": aid,
             "name": agent["name"],
@@ -341,12 +460,17 @@ def agent_summaries(
             "accuracy": last["accuracy"] if last else None,
             "last_at": last_at,
             "last_source": last["source"] if last else "",
+            "gps_live": gps_live,
             "maps_dir": maps_dir(last["lat"], last["lng"]) if last else "",
             "maps_view": maps_view(last["lat"], last["lng"]) if last else "",
             "last_login_at": last_login_at,
             "last_seen_at": last_seen_at,
+            "last_activity_at": last_activity_at,
             "field_duty_on": duty_on,
             "field_duty_at": duty_at,
+            "idle": idle,
+            "idle_hours": idle_hours,
+            "idle_label": idle_label,
             "in_app": in_app,
             "seen_today": bool(
                 (last_at and last_at[:10] == day)
@@ -421,13 +545,61 @@ def agent_day(
         item["maps_dir"] = maps_dir(row["lat"], row["lng"])
         item["source_label"] = SOURCE_LABELS.get(row["source"], row["source"])
         trail_out.append(item)
+    day_locs = conn.execute(
+        "SELECT customer_id, lat, lng, source, recorded_at FROM agent_locations "
+        "WHERE agent_id = ? AND recorded_at >= ? AND recorded_at <= ? "
+        "AND source IN ('payment', 'renewal', 'complaint') "
+        "ORDER BY recorded_at DESC, id DESC",
+        (agent_id, start, end),
+    ).fetchall()
     return {
         "agent": summary,
         "day": day,
-        "payments": payments,
-        "complaints": complaints,
+        "payments": _attach_visit_coords(payments, day_locs, "paid_at"),
+        "complaints": _attach_visit_coords(
+            complaints, day_locs, "resolved_at", fallback_key="updated_at"
+        ),
         "trail": trail_out,
     }
+
+
+def gps_is_fresh(stamp: str, hours: float = 24) -> bool:
+    return _is_recent(stamp, minutes=int(hours * 60))
+
+
+def _attach_visit_coords(
+    rows,
+    locations,
+    when_key: str,
+    *,
+    fallback_key: str = "",
+) -> list[dict]:
+    out: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        when = (item.get(when_key) or item.get(fallback_key) or "").strip()
+        cid = int(item.get("customer_id") or 0)
+        best = None
+        best_gap = 99999.0
+        for loc in locations:
+            if int(loc["customer_id"] or 0) != cid:
+                continue
+            gap = _seconds_apart(loc["recorded_at"], when)
+            if gap < best_gap:
+                best_gap = gap
+                best = loc
+        if best is not None and best_gap <= 180:
+            item["visit_lat"] = best["lat"]
+            item["visit_lng"] = best["lng"]
+            item["visit_maps"] = maps_view(best["lat"], best["lng"])
+            item["visit_source"] = best["source"]
+        else:
+            item["visit_lat"] = None
+            item["visit_lng"] = None
+            item["visit_maps"] = ""
+            item["visit_source"] = ""
+        out.append(item)
+    return out
 
 
 def _is_recent(stamp: str, minutes: int = 12) -> bool:

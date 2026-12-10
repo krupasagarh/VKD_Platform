@@ -24,6 +24,10 @@
       <span>Railtel status check</span>
       <span class="sub">Phone or Railtel ID · online now?</span>
     </a>
+    <a class="v2-menu-item" href="/help/line">
+      <span>Line down helper</span>
+      <span class="sub">Red light? Reboot? Auto ticket</span>
+    </a>
   </div>
   {% if can('customers_view') or can('payments') or can('portal_actions') %}
   <div class="v2-menu-group">
@@ -58,6 +62,12 @@
       <span class="sub">Packages catalog</span>
     </a>
     {% endif %}
+    {% if is_admin %}
+    <a class="v2-menu-item" href="/estimates">
+      <span>New customer estimate</span>
+      <span class="sub">Quote, follow up and revise for people not yet in the list</span>
+    </a>
+    {% endif %}
   </div>
   {% elif can('packages') %}
   <div class="v2-menu-group">
@@ -72,10 +82,24 @@
   {% if can('payments') or can('bills') or can('complaints') or can('agents') or can('customers_view') %}
   <div class="v2-menu-group">
     <div class="v2-menu-group-title">Money</div>
+    {% if can('payments') or can('customers_view') %}
+    <a class="v2-menu-item" href="/v2/collect-cash">
+      <span>Collect cash</span>
+      <span class="sub">Search name or phone · Railtel too · no list</span>
+    </a>
+    {% endif %}
     {% if can('payments') %}
     <a class="v2-menu-item" href="/v2/unpaid-renewals">
       <span>Unpaid renewals{% if nav.unpaid_renewals %} ({{ nav.unpaid_renewals }}){% endif %}</span>
       <span class="sub">Renewed this month, not paid</span>
+    </a>
+    <a class="v2-menu-item" href="/v2/advance-renewals">
+      <span>Advance renewals</span>
+      <span class="sub">Hathway · paid early · auto after expiry</span>
+    </a>
+    <a class="v2-menu-item" href="/v2/advance-paid">
+      <span>Advance paid</span>
+      <span class="sub">Expired with credit on account</span>
     </a>
     <a class="v2-menu-item" href="/v2/pay-qr">
       <span>Customer pay QR{% if nav.pay_portal_open %} ({{ nav.pay_portal_open }}){% endif %}</span>
@@ -94,6 +118,16 @@
     <a class="v2-menu-item" href="/settlements">
       <span>Settlements</span>
       <span class="sub">Cash / UPI handover &amp; expenses</span>
+    </a>
+    {% endif %}
+    {% if is_admin %}
+    <a class="v2-menu-item" href="/v2/wa-confirmations">
+      <span>WhatsApp confirmation{% if nav.wa_confirms %} ({{ nav.wa_confirms }}){% endif %}</span>
+      <span class="sub">Renewals done · send from phone or laptop</span>
+    </a>
+    <a class="v2-menu-item" href="/fin_analysis">
+      <span>Fin-A</span>
+      <span class="sub">This month · Railtel · Hathway</span>
     </a>
     {% endif %}
     {% if can('bills') %}
@@ -130,7 +164,19 @@
       <span class="sub">{% if nav.complaints_open %}{{ nav.complaints_open }} open{% else %}All clear{% endif %}</span>
     </a>
     {% endif %}
-    {% if can('payments') or can('agents') %}
+    {% if can('complaints') and fixed_provider != 'railtel' %}
+    <a class="v2-menu-item" href="/hathway-network">
+      <span>Hathway network</span>
+      <span class="sub">Nodes, taps &amp; customers</span>
+    </a>
+    {% endif %}
+    {% if (request.state.agent or {}).get('role') == 'admin' %}
+    <a class="v2-menu-item" href="/offline">
+      <span>Offline AI analyzer</span>
+      <span class="sub">Who is offline &amp; why</span>
+    </a>
+    {% endif %}
+    {% if is_admin %}
     <a class="v2-menu-item" href="/field">
       <span>Field</span>
       <span class="sub">Today's map &amp; collections</span>

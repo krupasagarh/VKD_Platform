@@ -1,21 +1,32 @@
-"""Bix Balance History as a read-only archive inside this app.
+"""Bix Balance History archive, plus a confirm-to-post gap fill.
 
 The file `vk_digital_history.db` is a copy of Bix's per-customer history page.
 Monthly bills and collections sit in one table with a running Bix balance.
-We copy that here so a collector can see old payments. Those rows are never
-posted as bills or payments on the platform ledger — net due stays this app's
-own books (plus a Bix due-file apply).
+Import copies those rows for lookup. Posting to this app's ledger happens only
+for Bix rows that have no matching collection/bill here — after you confirm.
 """
 from __future__ import annotations
 
 import hashlib
 import re
 import sqlite3
+from collections import defaultdict
+from datetime import date, timedelta
 from pathlib import Path
 
-from .money import now_iso, to_paise
+from .money import fmt_date, now_iso, parse_date, parse_datetime, to_paise
 
 _PHONE_DIGITS = re.compile(r"\D")
+_BILL_PERIOD = re.compile(
+    r"bill from\s+(\d{1,2}-[A-Za-z]{3}-\d{2})\s+to\s+(\d{1,2}-[A-Za-z]{3}-\d{2})",
+    re.I,
+)
+BIX_LEDGER_REF = "bix_hist:"
+PAY_MATCH_DAYS = 2
+BILL_MATCH_DAYS = 21
+MISSING_LOOKBACK_DAYS = 90
+MISSING_FLOOR = date(2026, 10, 1)
+RENEWAL_SOURCES = frozenset({"renewal", "custom_plan", "portal_outside"})
 
 
 def norm_phone(value: str) -> str:
@@ -101,6 +112,46 @@ def imported_stats(conn: sqlite3.Connection) -> dict:
         "last_at": bounds["last_at"] or "",
         "latest_import": latest,
     }
+
+
+def last_import_new_customers(conn: sqlite3.Connection) -> list[dict]:
+    """Customers who received new Bix history rows in the latest import."""
+    latest = conn.execute(
+        "SELECT txns_new FROM bix_history_imports ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    n = int((latest["txns_new"] if latest else 0) or 0)
+    if n <= 0:
+        return []
+    max_id = conn.execute("SELECT MAX(id) AS n FROM bix_history_txns").fetchone()["n"]
+    if not max_id:
+        return []
+    min_id = int(max_id) - n + 1
+    rows = conn.execute(
+        """
+        SELECT t.bix_customer_id,
+               hc.name AS bix_name,
+               hc.phone,
+               hc.platform_customer_id,
+               hc.match_method,
+               c.name AS platform_name,
+               c.code,
+               COUNT(*) AS new_rows,
+               SUM(CASE WHEN t.kind = 'payment' THEN 1 ELSE 0 END) AS new_payments,
+               SUM(CASE WHEN t.kind = 'bill' THEN 1 ELSE 0 END) AS new_bills,
+               SUM(CASE WHEN t.kind = 'payment' THEN ABS(t.amount_paise) ELSE 0 END) AS paid_paise,
+               MIN(t.occurred_at) AS first_at,
+               MAX(t.occurred_at) AS last_at
+        FROM bix_history_txns t
+        JOIN bix_history_customers hc ON hc.bix_customer_id = t.bix_customer_id
+        LEFT JOIN customers c ON c.id = hc.platform_customer_id
+        WHERE t.id >= ?
+        GROUP BY t.bix_customer_id
+        ORDER BY CASE WHEN hc.platform_customer_id IS NULL THEN 1 ELSE 0 END,
+                 COALESCE(c.name, hc.name) COLLATE NOCASE
+        """,
+        (min_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def customer_history(conn: sqlite3.Connection, customer_id: int, *, kind: str = "", limit: int = 400) -> dict:
@@ -467,3 +518,289 @@ def _refresh_lasts(conn: sqlite3.Connection, bix_ids: set[str]) -> None:
             "WHERE bix_customer_id = ?",
             (row["balance_paise"], row["occurred_at"], stamp, bid),
         )
+
+
+def _as_day(stamp: str):
+    parsed = parse_datetime((stamp or "").strip())
+    return parsed.date() if parsed else None
+
+
+def _pay_mode(label: str) -> str:
+    text = (label or "").lower()
+    if "online" in text:
+        return "upi"
+    return "cash"
+
+
+def _bill_period(label: str) -> tuple[str, str]:
+    match = _BILL_PERIOD.search(label or "")
+    if not match:
+        return "", ""
+    start = parse_date(match.group(1))
+    end = parse_date(match.group(2))
+    return (fmt_date(start) if start else "", fmt_date(end) if end else "")
+
+
+def _already_posted(conn: sqlite3.Connection, txn_id: int) -> bool:
+    ref = f"{BIX_LEDGER_REF}{txn_id}"
+    if conn.execute(
+        "SELECT 1 FROM payments WHERE reference = ? LIMIT 1", (ref,)
+    ).fetchone():
+        return True
+    if conn.execute(
+        "SELECT 1 FROM bills WHERE notes LIKE ? LIMIT 1", (f"%{ref}%",)
+    ).fetchone():
+        return True
+    return False
+
+
+def preview_missing_ledger(conn: sqlite3.Connection, *, since: str | None = None) -> dict:
+    """Bix bills/collections with no matching row on this app (last 90 days)."""
+    if since:
+        start = since
+    else:
+        lookback = date.today() - timedelta(days=MISSING_LOOKBACK_DAYS)
+        start = max(lookback, MISSING_FLOOR).isoformat()
+    bix_rows = conn.execute(
+        """
+        SELECT t.id, t.kind, t.occurred_at, t.amount_paise, t.label, t.balance_paise,
+               hc.platform_customer_id, c.name, c.code, c.phone
+        FROM bix_history_txns t
+        JOIN bix_history_customers hc ON hc.bix_customer_id = t.bix_customer_id
+        JOIN customers c ON c.id = hc.platform_customer_id
+        WHERE hc.platform_customer_id IS NOT NULL
+          AND t.kind IN ('payment', 'bill')
+          AND t.occurred_at >= ?
+        ORDER BY c.name COLLATE NOCASE, t.occurred_at, t.id
+        """,
+        (start,),
+    ).fetchall()
+
+    plat_pay: dict[int, list[dict]] = defaultdict(list)
+    for row in conn.execute(
+        """
+        SELECT id, customer_id, paid_at, amount_paise, mode, reference
+        FROM payments
+        WHERE paid_at >= ? AND lower(COALESCE(mode, '')) != 'adjustment'
+        """,
+        (start,),
+    ):
+        plat_pay[int(row["customer_id"])].append(dict(row))
+
+    plat_bill: dict[int, list[dict]] = defaultdict(list)
+    bill_since = (parse_date(start) or date.today()) - timedelta(days=31)
+    for row in conn.execute(
+        """
+        SELECT id, customer_id, created_at, period_start, total_paise, source, status
+        FROM bills
+        WHERE created_at >= ? AND status != 'cancelled'
+        """,
+        (bill_since.isoformat(),),
+    ):
+        plat_bill[int(row["customer_id"])].append(dict(row))
+
+    used_pay: set[int] = set()
+    used_bill: set[int] = set()
+    missing: list[dict] = []
+    skipped_pay = 0
+    skipped_bill = 0
+    already = 0
+
+    for row in bix_rows:
+        cid = int(row["platform_customer_id"])
+        amt = abs(int(row["amount_paise"] or 0))
+        when = _as_day(row["occurred_at"])
+        if not when or amt <= 0:
+            continue
+        if _already_posted(conn, int(row["id"])):
+            already += 1
+            continue
+        item = {
+            "txn_id": int(row["id"]),
+            "kind": row["kind"],
+            "occurred_at": row["occurred_at"],
+            "amount_paise": amt,
+            "label": row["label"] or "",
+            "customer_id": cid,
+            "name": row["name"] or "",
+            "code": row["code"] or "",
+            "phone": row["phone"] or "",
+        }
+        if row["kind"] == "payment":
+            found = None
+            for pay in plat_pay.get(cid, []):
+                if pay["id"] in used_pay:
+                    continue
+                if str(pay.get("reference") or "").startswith(BIX_LEDGER_REF):
+                    continue
+                paid_day = _as_day(pay["paid_at"])
+                if (
+                    paid_day
+                    and abs(int(pay["amount_paise"])) == amt
+                    and abs((paid_day - when).days) <= PAY_MATCH_DAYS
+                ):
+                    found = pay
+                    break
+            if found is None:
+                same_day = [
+                    pay
+                    for pay in plat_pay.get(cid, [])
+                    if pay["id"] not in used_pay
+                    and not str(pay.get("reference") or "").startswith(BIX_LEDGER_REF)
+                    and _as_day(pay["paid_at"]) == when
+                ]
+                if same_day and sum(abs(int(p["amount_paise"])) for p in same_day) == amt:
+                    for pay in same_day:
+                        used_pay.add(int(pay["id"]))
+                    skipped_pay += 1
+                    continue
+            if found:
+                used_pay.add(int(found["id"]))
+                skipped_pay += 1
+            else:
+                missing.append(item)
+            continue
+
+        found = None
+        month_billed = False
+        for bill in plat_bill.get(cid, []):
+            bill_day = _as_day(bill["created_at"]) or _as_day(bill["period_start"] or "")
+            if not bill_day:
+                continue
+            if abs((bill_day - when).days) > BILL_MATCH_DAYS:
+                continue
+            src = (bill.get("source") or "").lower()
+            if src in RENEWAL_SOURCES:
+                month_billed = True
+            if bill["id"] in used_bill:
+                continue
+            if int(bill["total_paise"] or 0) == amt:
+                found = bill
+                break
+        if found:
+            used_bill.add(int(found["id"]))
+            skipped_bill += 1
+        elif month_billed:
+            skipped_bill += 1
+        else:
+            missing.append(item)
+
+    payments = [row for row in missing if row["kind"] == "payment"]
+    bills = [row for row in missing if row["kind"] == "bill"]
+    from . import billing
+
+    grouped: dict[int, dict] = {}
+    for row in payments:
+        cid = int(row["customer_id"])
+        item = grouped.get(cid)
+        if item is None:
+            bix_row = conn.execute(
+                "SELECT last_balance_paise FROM bix_history_customers "
+                "WHERE platform_customer_id = ? ORDER BY last_txn_at DESC LIMIT 1",
+                (cid,),
+            ).fetchone()
+            plat_due = int(billing.customer_ledger(conn, cid)["net_due_paise"])
+            bix_due = int(bix_row["last_balance_paise"] or 0) if bix_row else 0
+            item = {
+                "customer_id": cid,
+                "name": row["name"],
+                "code": row["code"],
+                "phone": row.get("phone") or "",
+                "payments": [],
+                "pay_paise": 0,
+                "platform_due_paise": plat_due,
+                "bix_due_paise": bix_due,
+                "due_match": plat_due == bix_due,
+            }
+            grouped[cid] = item
+        item["payments"].append(row)
+        item["pay_paise"] += int(row["amount_paise"])
+    customers = sorted(grouped.values(), key=lambda row: (row["name"] or "").lower())
+    due_ok = [row for row in customers if row["due_match"]]
+    due_gap = [row for row in customers if not row["due_match"]]
+    return {
+        "since": start,
+        "missing": missing,
+        "payments": payments,
+        "bills": bills,
+        "customers": customers,
+        "due_gap_customers": due_gap,
+        "due_ok_customers": due_ok,
+        "pay_customers": len(customers),
+        "skipped_payments": skipped_pay,
+        "skipped_bills": skipped_bill,
+        "already_posted": already,
+        "pay_paise": sum(row["amount_paise"] for row in payments),
+        "bill_paise": sum(row["amount_paise"] for row in bills),
+        "gap_pay_paise": sum(row["pay_paise"] for row in due_gap),
+    }
+
+
+def apply_missing_ledger(conn: sqlite3.Connection, *, actor: str = "") -> dict:
+    """Post Bix-only bills and collections. Matching platform rows are left alone."""
+    from . import billing, bix_sync
+
+    preview = preview_missing_ledger(conn)
+    posted_pay = 0
+    posted_bill = 0
+    posted_pay_paise = 0
+    posted_bill_paise = 0
+    skipped = 0
+    touched: set[int] = set()
+    stamp = now_iso()
+    for row in preview["missing"]:
+        cid = int(row["customer_id"])
+        if not bix_sync._hathway_ok(conn, cid):
+            skipped += 1
+            continue
+        if _already_posted(conn, int(row["txn_id"])):
+            skipped += 1
+            continue
+        ref = f"{BIX_LEDGER_REF}{row['txn_id']}"
+        amt = int(row["amount_paise"])
+        if row["kind"] != "payment":
+            continue
+        plat_due = int(billing.customer_ledger(conn, cid)["net_due_paise"])
+        bix_row = conn.execute(
+            "SELECT last_balance_paise FROM bix_history_customers "
+            "WHERE platform_customer_id = ? ORDER BY last_txn_at DESC LIMIT 1",
+            (cid,),
+        ).fetchone()
+        bix_due = int(bix_row["last_balance_paise"] or 0) if bix_row else 0
+        if plat_due == bix_due:
+            skipped += 1
+            continue
+        billing.record_payment(
+            conn,
+            customer_id=cid,
+            amount_paise=amt,
+            mode=_pay_mode(row["label"]),
+            reference=ref,
+            collected_by="Bix",
+            paid_at=(row["occurred_at"] or "")[:19] or stamp,
+            notes=f"Bix collection not on platform · {row['label']}",
+        )
+        posted_pay += 1
+        posted_pay_paise += amt
+        touched.add(cid)
+
+    for cid in touched:
+        billing.reconcile_customer(conn, cid)
+
+    from .db import log_activity
+
+    log_activity(
+        conn,
+        "bix_history_ledger",
+        f"Bix-only collections posted — {posted_pay} on {len(touched)} customer(s). "
+        f"Matching platform collections were not copied.",
+        actor=actor,
+    )
+    return {
+        "posted_payments": posted_pay,
+        "posted_bills": posted_bill,
+        "skipped": skipped,
+        "customers": len(touched),
+        "pay_paise": posted_pay_paise,
+        "bill_paise": posted_bill_paise,
+    }

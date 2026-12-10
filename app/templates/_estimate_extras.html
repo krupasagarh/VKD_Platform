@@ -1,0 +1,72 @@
+<style>
+  .est-extras { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 10px; }
+  .est-extra-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .est-extra-row input[name="xname"] { flex: 1 1 140px; min-width: 120px; }
+  .est-extra-row input[name="xdesc"] { flex: 2 1 180px; min-width: 140px; }
+  .est-extra-row input[name="xamt"] { width: 110px; flex: 0 0 110px; }
+  .est-suggest { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+  .est-suggest button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+</style>
+<p style="margin:18px 0 8px;font-weight:650">Extra particulars</p>
+<div class="subtle" style="margin-bottom:8px">Add installation, wiring, labour or any other line. Fill particulars, description and amount. Delete a row to drop it from the total.</div>
+<div class="est-suggest">
+  <button type="button" class="est-suggest-btn" data-name="Installation">+ Installation</button>
+  <button type="button" class="est-suggest-btn" data-name="Wiring cost">+ Wiring cost</button>
+  <button type="button" class="est-suggest-btn" data-name="Labour">+ Labour</button>
+</div>
+<div id="est-extras" class="est-extras"></div>
+<button type="button" class="btn" id="est-add-extra">Add particular</button>
+<script type="application/json" id="est-extras-data">{{ extra_rows|default([])|tojson }}</script>
+<script>
+(function () {
+  var box = document.getElementById("est-extras");
+  if (!box) return;
+  function row(name, amount, desc, opts) {
+    var wrap = document.createElement("div");
+    wrap.className = "est-extra-row";
+    var n = document.createElement("input");
+    n.name = "xname";
+    n.placeholder = "Particulars";
+    n.value = name || "";
+    n.autocomplete = "off";
+    var d = document.createElement("input");
+    d.name = "xdesc";
+    d.placeholder = "Description";
+    d.value = desc || "";
+    d.autocomplete = "off";
+    var a = document.createElement("input");
+    a.name = "xamt";
+    a.placeholder = "₹";
+    a.inputMode = "decimal";
+    a.value = amount || "";
+    a.autocomplete = "off";
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn";
+    del.textContent = "Delete";
+    del.addEventListener("click", function () { wrap.remove(); });
+    wrap.appendChild(n);
+    wrap.appendChild(d);
+    wrap.appendChild(a);
+    wrap.appendChild(del);
+    box.appendChild(wrap);
+    var focus = !opts || opts.focus !== false;
+    if (focus) {
+      if (name) d.focus();
+      else n.focus();
+    }
+  }
+  document.getElementById("est-add-extra").addEventListener("click", function () { row("", "", ""); });
+  document.querySelectorAll(".est-suggest-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () { row(btn.getAttribute("data-name") || "", "", ""); });
+  });
+  var initial = [];
+  var dataEl = document.getElementById("est-extras-data");
+  if (dataEl) {
+    try { initial = JSON.parse(dataEl.textContent || "[]"); } catch (e) { initial = []; }
+  }
+  (initial || []).forEach(function (item) {
+    row(item.name || "", item.amount || "", item.description || "", {focus: false});
+  });
+})();
+</script>

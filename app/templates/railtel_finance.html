@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% set active = "reports" %}
+{% block title %}Railtel wallet · VK Platform{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Railtel wallet</h1>
+    <div class="subtle">
+      Reads the Railtel finance page
+      (<span class="mono">ka.railwire.co.in/anpcntl/finpfinance</span>)
+      and totals Description against Amount for the dates you pick.
+      A CSV export can be uploaded if the live read is unavailable.
+    </div>
+  </div>
+  <a class="btn" href="/reports">Reports</a>
+</div>
+
+<form class="filters" method="post" action="/reports/railtel-wallet" enctype="multipart/form-data">
+  <div class="field">
+    <label>From</label>
+    <input type="date" name="from" value="{{ day_from }}" required>
+  </div>
+  <div class="field">
+    <label>To</label>
+    <input type="date" name="to" value="{{ day_to }}" required>
+  </div>
+  <div class="field">
+    <label>Finance CSV</label>
+    <input type="file" name="csv_file" accept=".csv,text/csv">
+  </div>
+  <button class="btn" type="submit" name="action" value="portal">Read from Railtel</button>
+  <button class="btn" type="submit" name="action" value="saved">Show saved total</button>
+</form>
+{% if note %}
+<p class="subtle">{{ note }}</p>
+{% endif %}
+{% if has_file %}
+<p class="subtle">Using the last uploaded file. Upload a new CSV only when Railtel has newer rows.</p>
+{% endif %}
+
+{% if error %}
+<div class="card" style="margin-top:16px"><p>{{ error }}</p></div>
+{% elif ready %}
+<div class="stats" style="margin-top:16px">
+  <div class="stat">
+    <div class="label">Top-up by you</div>
+    <div class="value">₹{{ topup.amount_paise|rupees }}</div>
+    <div class="hint">{{ topup.count }} row{{ "s" if topup.count != 1 else "" }}</div>
+  </div>
+  <div class="stat">
+    <div class="label">Partner share credited</div>
+    <div class="value">₹{{ partner_share.amount_paise|rupees }}</div>
+    <div class="hint">{{ partner_share.count }} row{{ "s" if partner_share.count != 1 else "" }}</div>
+  </div>
+  <div class="stat">
+    <div class="label">Those two together</div>
+    <div class="value">₹{{ wanted_paise|rupees }}</div>
+    <div class="hint">{{ day_from }} to {{ day_to }}</div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-head"><h2>By description</h2></div>
+  {% if lines %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Description</th><th class="num">Rows</th><th class="num">Amount</th></tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+        <tr>
+          <td>{{ line.description }}</td>
+          <td class="num">{{ line.count }}</td>
+          <td class="num">₹{{ line.amount_paise|rupees }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="subtle">No rows fall in this date range.</p>
+  {% endif %}
+  {% if skipped_no_date %}
+  <p class="subtle">{{ skipped_no_date }} row{{ "s" if skipped_no_date != 1 else "" }} had no readable date and were left out.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

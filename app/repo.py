@@ -4,6 +4,8 @@ from __future__ import annotations
 import calendar
 import re
 import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta
 
 from .config import settings
@@ -619,6 +621,33 @@ def customer_territory_sql(
     return clause, [collector_id, collector_id]
 
 
+def territory_outstanding_paise(
+    conn: sqlite3.Connection,
+    collector_id: int,
+    *,
+    provider: str = "",
+) -> int:
+    """Sum of open bill balances for customers in this agent's territory."""
+    terr_sql, terr_params = customer_territory_sql(int(collector_id))
+    sql = (
+        "SELECT COALESCE(SUM(b.total_paise - b.paid_paise), 0) "
+        "FROM bills b JOIN customers c ON c.id = b.customer_id "
+        f"WHERE b.status IN ('pending', 'partial') AND {terr_sql}"
+    )
+    params: list = list(terr_params)
+    pf = (provider or "").strip().lower()
+    if pf in ("railtel", "hathway"):
+        sql += (
+            " AND (EXISTS (SELECT 1 FROM connections cn "
+            "WHERE cn.id = b.connection_id AND cn.provider = ?) "
+            "OR (b.connection_id IS NULL AND EXISTS ("
+            "SELECT 1 FROM connections cn WHERE cn.customer_id = b.customer_id "
+            "AND cn.provider = ?)))"
+        )
+        params.extend([pf, pf])
+    return int(conn.execute(sql, params).fetchone()[0] or 0)
+
+
 OWNER_CUSTOMER_SQL = (
     "EXISTS (SELECT 1 FROM connections ocn WHERE ocn.customer_id = c.id "
     "AND COALESCE(ocn.owner_reason, '') != '')"
@@ -1015,6 +1044,11 @@ def search_customers(
         )
         params.append(today().replace(day=1).strftime("%Y-%m-%d"))
 
+    if collector_id:
+        territory, territory_params = customer_territory_sql(int(collector_id))
+        where.append(territory)
+        params.extend(territory_params)
+
     clause = f"WHERE {' AND '.join(where)}" if where else ""
     total = conn.execute(f"SELECT COUNT(*) AS n FROM customers c {clause}", params).fetchone()["n"]
 
@@ -1247,28 +1281,73 @@ def customer_statement(conn: sqlite3.Connection, customer_id: int) -> list[dict]
     row is what the customer owed at that moment. This is a view over the same bills
     and payments used elsewhere — nothing is stored twice.
     """
+    from .upstream.providers import PROVIDER_LABELS_VIEW
+
     events: list[dict] = []
 
+    last_paid: dict[int, sqlite3.Row] = {}
     for row in conn.execute(
-        "SELECT id, bill_no, package_name, period_start, period_end, total_paise, "
-        "created_at, source, notes "
-        "FROM bills WHERE customer_id = ? AND status != 'cancelled'",
+        "SELECT bp.bill_id, p.paid_at, p.collected_by FROM bill_payments bp "
+        "JOIN payments p ON p.id = bp.payment_id "
+        "WHERE p.customer_id = ? AND LOWER(COALESCE(p.mode, '')) != 'adjustment' "
+        "ORDER BY p.paid_at, p.id",
+        (customer_id,),
+    ):
+        last_paid[int(row["bill_id"])] = row
+
+    for row in conn.execute(
+        "SELECT b.id, b.bill_no, b.package_name, b.period_start, b.period_end, b.total_paise, "
+        "b.paid_paise, b.status, b.created_at, b.source, b.notes, cn.provider, cn.upstream_id "
+        "FROM bills b LEFT JOIN connections cn ON cn.id = b.connection_id "
+        "WHERE b.customer_id = ? AND b.status != 'cancelled'",
         (customer_id,),
     ):
         period = ""
         if row["period_start"] and row["period_end"]:
             period = f"{fmt_date_display(row['period_start'])} to {fmt_date_display(row['period_end'])}"
-        if (row["source"] or "") == "balance_adjust" or (row["package_name"] or "") == "Balance adjustment":
+        pay_row = last_paid.get(int(row["id"]))
+        paid_note = ""
+        if pay_row is not None and pay_row["paid_at"]:
+            paid_note = fmt_date_display(pay_row["paid_at"][:10])
+            if pay_row["collected_by"]:
+                paid_note += f" · by {pay_row['collected_by']}"
+        source = row["source"] or ""
+        total = int(row["total_paise"] or 0)
+        paid = min(total, int(row["paid_paise"] or 0))
+        if source == "balance_adjust" or (row["package_name"] or "") == "Balance adjustment":
             description = "Balance increased"
             if row["notes"]:
                 description += f" — {row['notes']}"
+            tag, title = "adjust", "Due increased by office"
         else:
             description = f"Bill for {row['package_name'] or 'service'}"
             if period:
                 description += f" ({period})"
-            if row["notes"] and (row["source"] or "") in {"bix_sync", "collect_later"}:
+            if row["notes"] and source in {"bix_sync", "collect_later"}:
                 description += f" — {row['notes']}"
+            tag = "bill"
+            dated_title = source in {"opening", "bix_sync"}
+            if dated_title:
+                as_of = row["period_start"] or row["created_at"] or ""
+                title = f"Balance on {fmt_date_display(as_of[:10])}" if as_of else "Balance"
+            else:
+                provider = PROVIDER_LABELS_VIEW.get(row["provider"] or "", row["provider"] or "")
+                title = " · ".join(x for x in (provider, row["package_name"] or "") if x) or "Bill"
+        if tag == "bill":
+            bill_state = "paid" if paid >= total else ("partial" if paid > 0 else "unpaid")
+        else:
+            bill_state = ""
         events.append({
+            "tag": tag,
+            "title": title,
+            "dated_title": tag == "bill" and dated_title,
+            "period": period,
+            "billed_on_period_start": bool(period)
+            and (row["created_at"] or "")[:10] == (row["period_start"] or "")[:10],
+            "paid_note": paid_note if tag == "bill" else "",
+            "bill_state": bill_state,
+            "left_paise": max(0, total - paid),
+            "who": "",
             "kind": "bill",
             "at": row["created_at"] or "",
             "sort_at": row["period_start"] or row["created_at"] or "",
@@ -1299,13 +1378,21 @@ def customer_statement(conn: sqlite3.Connection, customer_id: int) -> list[dict]
             description = "Balance reduced"
             if row["notes"]:
                 description += f" — {row['notes']}"
+            tag, title = "adjust", "Due reduced by office"
         else:
             description = f"Payment by {mode_word}{ref}"
             if row["collected_by"]:
                 description += f" · collected by {row['collected_by']}"
             if row["notes"]:
                 description += f" — {row['notes']}"
+            tag, title = "paid", f"Collected · {mode_word[:1].upper()}{mode_word[1:]}"
         events.append({
+            "tag": tag,
+            "title": title,
+            "who": row["collected_by"] or "",
+            "period": "",
+            "bill_state": "",
+            "left_paise": 0,
             "kind": "payment",
             "at": row["paid_at"] or "",
             "sort_at": row["paid_at"] or "",
@@ -1534,10 +1621,23 @@ def list_payments(
     include_adjustments: bool = False,
     limit: int = 500,
     collector_id: int | None = None,
+    provider: str = "",
+    agent_id: int | None = None,
 ) -> dict:
     """Payments in an optional paid-on date range (YYYY-MM-DD), newest first."""
     where: list[str] = []
     params: list = []
+    if provider:
+        # Receipts not tied to a connection fall back to the customer's connections.
+        where.append(
+            "(EXISTS (SELECT 1 FROM connections x WHERE x.id = p.connection_id AND x.provider = ?) "
+            "OR (p.connection_id IS NULL AND EXISTS (SELECT 1 FROM connections x "
+            "WHERE x.customer_id = p.customer_id AND x.provider = ?)))"
+        )
+        params.extend([provider, provider])
+    if agent_id:
+        where.append("p.collected_agent_id = ?")
+        params.append(int(agent_id))
     if date_from:
         where.append("substr(p.paid_at, 1, 10) >= ?")
         params.append(date_from)
@@ -1551,12 +1651,46 @@ def list_payments(
         params.append(int(collector_id))
     clause = f"WHERE {' AND '.join(where)}" if where else ""
     total = conn.execute(
-        f"SELECT COALESCE(SUM(p.amount_paise), 0) AS n, COUNT(*) AS c "
+        f"SELECT COALESCE(SUM(p.amount_paise), 0) AS n, COUNT(*) AS c, "
+        f"COUNT(DISTINCT p.customer_id) AS customers "
         f"FROM payments p {clause}",
         params,
     ).fetchone()
+    pay_provider = (
+        "COALESCE((SELECT x.provider FROM connections x WHERE x.id = p.connection_id), "
+        " CASE WHEN (SELECT COUNT(DISTINCT x.provider) FROM connections x "
+        "            WHERE x.customer_id = p.customer_id) = 1 "
+        "      THEN (SELECT MIN(x.provider) FROM connections x WHERE x.customer_id = p.customer_id) "
+        "      ELSE '' END)"
+    )
+
+    def _breakdown(key_sql: str) -> list[dict]:
+        return [
+            {"key": r["k"] or "", "count": int(r["c"]), "total_paise": int(r["n"] or 0)}
+            for r in conn.execute(
+                f"SELECT {key_sql} AS k, COUNT(*) AS c, COALESCE(SUM(p.amount_paise), 0) AS n "
+                f"FROM payments p LEFT JOIN agents a ON a.id = p.collected_agent_id {clause} "
+                f"GROUP BY 1 ORDER BY n DESC",
+                params,
+            ).fetchall()
+        ]
+
+    summary = {
+        "by_mode": _breakdown("lower(COALESCE(p.mode, ''))"),
+        "by_provider": _breakdown(pay_provider),
+        "by_agent": [
+            {**row, "agent_id": int(row["key"].split("|", 1)[0]) if row["key"].split("|", 1)[0].isdigit() else None,
+             "name": row["key"].split("|", 1)[-1]}
+            for row in _breakdown(
+                "COALESCE(p.collected_agent_id, '') || '|' || COALESCE(a.name, p.collected_by, '')"
+            )
+        ],
+    }
     rows = conn.execute(
-        f"SELECT p.*, c.name AS customer_name, c.code AS customer_code "
+        f"SELECT p.*, c.name AS customer_name, c.code AS customer_code, "
+        f"       COALESCE((SELECT x.provider FROM connections x WHERE x.id = p.connection_id), "
+        f"         (SELECT GROUP_CONCAT(DISTINCT x.provider) FROM connections x "
+        f"          WHERE x.customer_id = p.customer_id)) AS pay_provider "
         f"FROM payments p JOIN customers c ON c.id = p.customer_id {clause} "
         f"ORDER BY p.paid_at DESC, p.id DESC LIMIT ?",
         [*params, limit],
@@ -1565,6 +1699,8 @@ def list_payments(
         "rows": rows,
         "total_paise": int(total["n"] or 0),
         "count": int(total["c"] or 0),
+        "customers": int(total["customers"] or 0),
+        "summary": summary,
     }
 
 
@@ -1691,9 +1827,10 @@ def unusable_connections(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 ACTIVITY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("whatsapp", "WhatsApp messages", ("whatsapp_%",)),
     ("collect", "Collections", ("payment_%", "public_pay_%", "balance_set", "bill_cancelled")),
     ("collect_later", "Renew, collect later", ("collect_later",)),
-    ("renew", "Renewals & portal jobs", ("job_%",)),
+    ("renew", "Renewals & portal jobs", ("job_%", "portal_renewal_detected")),
     ("inventory", "Inventory", ("inventory_%",)),
     ("settlement", "Settlements", ("agent_settlement",)),
     ("complaint", "Complaints", ("complaint_%",)),
@@ -1736,6 +1873,174 @@ def activity_log_rows(
     )
     params.append(int(limit))
     return conn.execute(sql, params).fetchall()
+
+
+def _classify_whatsapp_message(message: str) -> str:
+    text = (message or "").lower()
+    if "renewed whatsapp" in text or text.startswith("renewed "):
+        return "renewed"
+    if "payment whatsapp" in text or "payment received" in text:
+        return "payment"
+    if "expired reminder" in text:
+        return "expired"
+    if "expiring tonight" in text:
+        return "tonight"
+    if "payment reminder" in text:
+        return "reminder"
+    if "complaint" in text:
+        return "complaint"
+    if "invoice" in text:
+        return "invoice"
+    if " isn't on whatsapp" in text or "not on whatsapp" in text:
+        return "not_on_whatsapp"
+    return "other"
+
+
+def reports_whatsapp_summary(
+    conn: sqlite3.Connection,
+    *,
+    agent_id: int | None = None,
+    day_from: str = "",
+    day_to: str = "",
+) -> dict:
+    """Counts of WhatsApp activity by agent and message type for the reports hub."""
+    where = ["a.kind LIKE 'whatsapp_%'"]
+    params: list = []
+    if agent_id:
+        where.append("a.agent_id = ?")
+        params.append(int(agent_id))
+    if day_from:
+        where.append("a.at >= ?")
+        params.append(f"{day_from} 00:00:00")
+    if day_to:
+        where.append("a.at <= ?")
+        params.append(f"{day_to} 23:59:59")
+    clause = " AND ".join(where)
+    rows = conn.execute(
+        "SELECT a.kind, a.message, a.agent_id, COALESCE(ag.name, a.actor, '—') AS agent_name "
+        "FROM activity_log a "
+        "LEFT JOIN agents ag ON ag.id = a.agent_id "
+        f"WHERE {clause}",
+        params,
+    ).fetchall()
+    by_agent: dict[str, dict] = {}
+    by_type: dict[str, dict[str, int]] = {}
+    sent = failed = 0
+    for row in rows:
+        ok = (row["kind"] or "") == "whatsapp_sent"
+        if ok:
+            sent += 1
+        else:
+            failed += 1
+        agent_name = row["agent_name"] or "—"
+        bucket = by_agent.setdefault(agent_name, {"sent": 0, "failed": 0, "agent_id": row["agent_id"]})
+        bucket["sent" if ok else "failed"] += 1
+        wa_type = _classify_whatsapp_message(row["message"] or "")
+        type_bucket = by_type.setdefault(wa_type, {"sent": 0, "failed": 0})
+        type_bucket["sent" if ok else "failed"] += 1
+    agent_rows = [
+        {"name": name, "agent_id": data["agent_id"], "sent": data["sent"], "failed": data["failed"],
+         "total": data["sent"] + data["failed"]}
+        for name, data in sorted(by_agent.items(), key=lambda kv: (-(kv[1]["sent"] + kv[1]["failed"]), kv[0]))
+    ]
+    type_rows = [
+        {"kind": kind, "sent": data["sent"], "failed": data["failed"], "total": data["sent"] + data["failed"]}
+        for kind, data in sorted(by_type.items(), key=lambda kv: -kv[1]["sent"] - kv[1]["failed"])
+    ]
+    return {
+        "sent": sent,
+        "failed": failed,
+        "total": sent + failed,
+        "by_agent": agent_rows,
+        "by_type": type_rows,
+        "recent": activity_log_rows(
+            conn, agent_id=agent_id, group="whatsapp", day_from=day_from, day_to=day_to, limit=80
+        ),
+    }
+
+
+def reports_outside_renewals(
+    conn: sqlite3.Connection,
+    *,
+    day_from: str = "",
+    day_to: str = "",
+    limit: int = 80,
+) -> list[dict]:
+    """Portal renewals detected on status sync, with whether a follow-up bill exists."""
+    where = ["a.kind = 'portal_renewal_detected'"]
+    params: list = []
+    if day_from:
+        where.append("a.at >= ?")
+        params.append(f"{day_from} 00:00:00")
+    if day_to:
+        where.append("a.at <= ?")
+        params.append(f"{day_to} 23:59:59")
+    params.append(int(limit))
+    rows = conn.execute(
+        "SELECT a.id, a.at, a.message, a.customer_id, a.connection_id, a.meta_json, "
+        "c.name AS customer_name, cn.provider, cn.upstream_id, cn.expiry_date, "
+        "("
+        "  SELECT COUNT(*) FROM bills b "
+        "  WHERE b.connection_id = a.connection_id "
+        "  AND b.collect_later = 1 AND b.followup_kind != 'manual' "
+        "  AND b.status IN ('pending', 'partial') "
+        "  AND substr(b.created_at, 1, 10) >= substr(a.at, 1, 10)"
+        ") AS open_followups, "
+        "("
+        "  SELECT COUNT(*) FROM payments p "
+        "  WHERE p.customer_id = a.customer_id "
+        "  AND substr(p.paid_at, 1, 10) >= substr(a.at, 1, 10) "
+        "  AND substr(p.paid_at, 1, 10) <= date(substr(a.at, 1, 10), '+2 day')"
+        ") AS payments_near "
+        "FROM activity_log a "
+        "LEFT JOIN customers c ON c.id = a.customer_id "
+        "LEFT JOIN connections cn ON cn.id = a.connection_id "
+        f"WHERE {' AND '.join(where)} "
+        "ORDER BY a.id DESC LIMIT ?",
+        params,
+    ).fetchall()
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["needs_followup"] = int(item.get("open_followups") or 0) == 0 and int(
+            item.get("payments_near") or 0
+        ) == 0
+        out.append(item)
+    return out
+
+
+def reports_money_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    agent_id: int | None = None,
+    day_from: str = "",
+    day_to: str = "",
+) -> dict:
+    """Collection + unpaid-renewal counts for the reports hub header."""
+    pay_where = ["1=1"]
+    pay_params: list = []
+    if agent_id:
+        pay_where.append("collected_agent_id = ?")
+        pay_params.append(int(agent_id))
+    if day_from:
+        pay_where.append("substr(paid_at, 1, 10) >= ?")
+        pay_params.append(day_from[:10])
+    if day_to:
+        pay_where.append("substr(paid_at, 1, 10) <= ?")
+        pay_params.append(day_to[:10])
+    pay_where.append(NOT_ADJUSTMENT)
+    pay_row = conn.execute(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(amount_paise), 0) AS total "
+        f"FROM payments WHERE {' AND '.join(pay_where)}",
+        pay_params,
+    ).fetchone()
+    follow = collect_later_stats(conn, kind="renew")
+    return {
+        "payments_count": int(pay_row["n"] or 0),
+        "payments_paise": int(pay_row["total"] or 0),
+        "unpaid_renewals": int(follow.get("customers") or 0),
+        "unpaid_renewals_paise": int(follow.get("due_paise") or 0),
+    }
 
 
 def recent_activity(
@@ -1969,11 +2274,67 @@ def connection_paid_through(conn: sqlite3.Connection, connection_id: int) -> str
     return ((row["exp"] if row else "") or "")[:10]
 
 
+def customer_renewal_expiry(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    *,
+    connection_id: int | None = None,
+    provider: str = "",
+) -> str:
+    """Best renewal/expiry date for WhatsApp reminders (YYYY-MM-DD or '')."""
+    if connection_id:
+        return connection_paid_through(conn, int(connection_id))
+    pf = (provider or "").strip().lower()
+    sql = (
+        f"SELECT MIN({CONNECTION_EFFECTIVE_EXPIRY_SQL}) AS exp "
+        "FROM connections cn LEFT JOIN packages p ON p.id = cn.package_id "
+        "WHERE cn.customer_id = ? "
+        f"AND ({CONNECTION_EFFECTIVE_EXPIRY_SQL}) IS NOT NULL"
+    )
+    params: list = [int(customer_id)]
+    if pf in ("railtel", "hathway", "iptv", "ott"):
+        sql += " AND cn.provider = ?"
+        params.append(pf)
+    row = conn.execute(sql, params).fetchone()
+    return ((row["exp"] if row else "") or "")[:10]
+
+
 _CUSTOMER_CREDIT_SQL = (
     "((SELECT COALESCE(SUM(pm.amount_paise), 0) FROM payments pm WHERE pm.customer_id = c.id) "
     " - (SELECT COALESCE(SUM(bx.paid_paise), 0) FROM bills bx "
     "    WHERE bx.customer_id = c.id AND bx.status != 'cancelled'))"
 )
+
+
+def advance_paid_expired_stats(
+    conn: sqlite3.Connection,
+    *,
+    provider: str = "",
+    hide_owner: bool = False,
+) -> dict:
+    """Counts only — home tiles should not load the full advance-paid list."""
+    ref = today()
+    params: list = [add_days(ref, -1).strftime("%Y-%m-%d"), ref.strftime("%Y-%m-%d")]
+    sql = (
+        "SELECT COUNT(*) AS connections, COUNT(DISTINCT cn.customer_id) AS customers "
+        "FROM connections cn JOIN customers c ON c.id = cn.customer_id "
+        "LEFT JOIN packages p ON p.id = cn.package_id "
+        "WHERE COALESCE(cn.free_reason, '') = '' "
+        "  AND lower(COALESCE(cn.status, '')) NOT IN ('terminated', 'inactive') "
+        f" AND ({CONNECTION_EFFECTIVE_EXPIRY_SQL}) BETWEEN ? AND ? "
+        f" AND {_CUSTOMER_CREDIT_SQL} > 0 "
+    )
+    pf = (provider or "").strip().lower()
+    if pf:
+        sql += "AND cn.provider = ? "
+        params.append(pf)
+    if hide_owner:
+        sql += f"AND NOT ({OWNER_CUSTOMER_SQL}) "
+    row = conn.execute(sql, params).fetchone()
+    return {
+        "connections": int(row["connections"] or 0) if row else 0,
+        "customers": int(row["customers"] or 0) if row else 0,
+    }
 
 
 def advance_paid_expired(
@@ -2287,6 +2648,11 @@ def field_office_summary(conn: sqlite3.Connection, *, only_agent_id: int | None 
     return office_summary(conn, only_agent_id=only_agent_id)
 
 
+_DASH_CACHE: dict[tuple, tuple[float, dict]] = {}
+_DASH_TTL = 4.0
+_dash_lock = threading.Lock()
+
+
 def dashboard_stats(
     conn: sqlite3.Connection,
     *,
@@ -2301,6 +2667,12 @@ def dashboard_stats(
     if agent_scope not in ("railtel", "hathway"):
         agent_scope = ""
     pf = agent_scope
+    cache_key = (pf, int(collector_id or 0), today_str)
+    mono = time.monotonic()
+    with _dash_lock:
+        hit = _DASH_CACHE.get(cache_key)
+        if hit and mono - hit[0] < _DASH_TTL:
+            return dict(hit[1])
 
     def one(sql: str, params: tuple = ()) -> int:
         row = conn.execute(sql, params).fetchone()
@@ -2471,11 +2843,11 @@ def dashboard_stats(
             ),
         }
 
-    return {
+    out = {
         "customers_total": customers_total,
         "connections_total": connections_total,
         "connections_active": connections_active,
-        "by_provider": by_provider,
+        "by_provider": [dict(row) for row in by_provider],
         "expiring": expiring,
         "expired": expired,
         "outstanding_paise": outstanding,
@@ -2528,6 +2900,12 @@ def dashboard_stats(
         ),
         "field": field_office_summary(conn, only_agent_id=int(collector_id) if collector_id else None),
     }
+    with _dash_lock:
+        _DASH_CACHE[cache_key] = (time.monotonic(), out)
+        if len(_DASH_CACHE) > 24:
+            oldest = min(_DASH_CACHE, key=lambda item: _DASH_CACHE[item][0])
+            _DASH_CACHE.pop(oldest, None)
+    return out
 
 
 def prepaid_connection_stats(conn: sqlite3.Connection, provider: str) -> dict:
@@ -3076,6 +3454,57 @@ def railtel_online_local_offline(conn: sqlite3.Connection, snapshot_id: int) -> 
 
 COMPLAINT_STATUSES = ("open", "in_progress", "fixed")
 
+COMPLAINT_GROUP_LABELS = {"cable": "Cable TV", "internet": "Internet"}
+
+# The code prefix is the group; codes are stored, so never rename one.
+COMPLAINT_TYPES: dict[str, list[tuple[str, str]]] = {
+    "cable": [
+        ("cable_no_signal", "STB active / No signal"),
+        ("cable_blur", "STB active / Picture blur"),
+        ("cable_channel", "STB active / Channel not subscribed"),
+        ("cable_stb_off", "STB not turning on"),
+        ("cable_stb_inactive", "STB not active"),
+    ],
+    "internet": [
+        ("internet_red_light", "Red light / Signal loss"),
+        ("internet_no_red_light", "No red light, internet not working"),
+        ("internet_speed", "Speed issue"),
+        ("internet_intermittent", "Intermittent / No internet"),
+        ("internet_modem_off", "Modem not turning on"),
+        ("internet_area_power", "Area power cut / feeder fault"),
+    ],
+}
+COMPLAINT_TYPE_LABELS = {code: label for types in COMPLAINT_TYPES.values() for code, label in types}
+
+# How a complaint was fixed. Codes are stored, so never rename one; 'other' needs a note.
+COMPLAINT_FIXES: list[tuple[str, str]] = [
+    ("wire_cut_restored", "Wire cut restored"),
+    ("ont_reset", "ONT software issue — reset fixed it"),
+    ("adaptor", "Adaptor issue fixed"),
+    ("main_wire_cut", "Main wire cut fixed"),
+    ("in_house", "Customer in-house issue fixed"),
+    ("ont_replaced", "ONT replaced"),
+]
+COMPLAINT_FIX_LABELS = dict(COMPLAINT_FIXES) | {"other": "Others"}
+
+# Which complaint groups apply to a connection's provider.
+_PROVIDER_COMPLAINT_GROUP = {"hathway": "cable", "railtel": "internet"}
+
+
+def complaint_group(category: str) -> str:
+    return (category or "").split("_", 1)[0] if category in COMPLAINT_TYPE_LABELS else ""
+
+
+def complaint_groups_for(connections) -> list[str]:
+    """Complaint groups to offer for a customer, from their live connections."""
+    groups = {
+        _PROVIDER_COMPLAINT_GROUP.get((cn["provider"] or "").lower())
+        for cn in connections
+        if (cn["status"] or "").lower() != "terminated"
+    }
+    groups.discard(None)
+    return [g for g in COMPLAINT_TYPES if g in groups] or list(COMPLAINT_TYPES)
+
 
 def list_agents(conn: sqlite3.Connection, *, active_only: bool = True) -> list[sqlite3.Row]:
     clause = "WHERE active = 1" if active_only else ""
@@ -3093,6 +3522,7 @@ def list_complaints(
     limit: int = 200,
     provider: str = "",
     viewer_agent_id: int | None = None,
+    category: str = "",
 ) -> list[sqlite3.Row]:
     where: list[str] = []
     params: list = []
@@ -3102,9 +3532,19 @@ def list_complaints(
     if agent_id:
         where.append("cp.assigned_agent_id = ?")
         params.append(agent_id)
+    if category in COMPLAINT_TYPES:
+        codes = [code for code, _ in COMPLAINT_TYPES[category]]
+        where.append(f"cp.category IN ({', '.join('?' * len(codes))})")
+        params.extend(codes)
+    elif category in COMPLAINT_TYPE_LABELS:
+        where.append("cp.category = ?")
+        params.append(category)
     if customer_id:
-        where.append("cp.customer_id = ?")
-        params.append(customer_id)
+        where.append(
+            "(cp.customer_id = ? OR EXISTS (SELECT 1 FROM complaint_customers cc "
+            "WHERE cc.complaint_id = cp.id AND cc.customer_id = ?))"
+        )
+        params.extend([customer_id, customer_id])
     _complaint_scope(where, params, provider, viewer_agent_id)
     clause = f"WHERE {' AND '.join(where)}" if where else ""
     return conn.execute(
@@ -3115,6 +3555,163 @@ def list_complaints(
         f"{clause} ORDER BY CASE cp.status WHEN 'fixed' THEN 1 ELSE 0 END, cp.id DESC LIMIT ?",
         [*params, limit],
     ).fetchall()
+
+
+def complaint_home_stats(conn: sqlite3.Connection, agent: dict | None) -> dict:
+    """Unsolved / solved-today counts and LED flags for the mobile home."""
+    agent = agent or {}
+    agent_id = int(agent["id"]) if agent.get("id") else 0
+    admin = (agent.get("role") or "") == "admin" and bool(agent.get("active"))
+    today_str = today().strftime("%Y-%m-%d")
+    if admin:
+        open_n = conn.execute(
+            "SELECT COUNT(*) AS n FROM complaints WHERE status != 'fixed'"
+        ).fetchone()["n"]
+        solved_n = conn.execute(
+            "SELECT COUNT(*) AS n FROM complaints WHERE status = 'fixed' "
+            "AND substr(COALESCE(resolved_at, ''), 1, 10) = ?",
+            (today_str,),
+        ).fetchone()["n"]
+        seen = str(agent.get("complaints_seen_at") or "").strip()
+        if seen:
+            new_fixed = conn.execute(
+                "SELECT COUNT(*) AS n FROM complaints WHERE status = 'fixed' "
+                "AND COALESCE(resolved_at, '') > ?",
+                (seen,),
+            ).fetchone()["n"]
+        else:
+            new_fixed = solved_n
+        open_href = "/complaints"
+    else:
+        open_n = conn.execute(
+            "SELECT COUNT(*) AS n FROM complaints WHERE status != 'fixed' "
+            "AND assigned_agent_id = ?",
+            (agent_id,),
+        ).fetchone()["n"]
+        solved_n = conn.execute(
+            "SELECT COUNT(*) AS n FROM complaints WHERE status = 'fixed' "
+            "AND substr(COALESCE(resolved_at, ''), 1, 10) = ? "
+            "AND resolved_agent_id = ?",
+            (today_str, agent_id),
+        ).fetchone()["n"]
+        new_fixed = 0
+        open_href = "/complaints?mine=1"
+    return {
+        "open": int(open_n or 0),
+        "solved_today": int(solved_n or 0),
+        "new_fixed": int(new_fixed or 0),
+        "led_open": int(open_n or 0) > 0,
+        "led_fixed": bool(admin and int(new_fixed or 0) > 0),
+        "open_href": open_href,
+        "solved_href": "/complaints?status=fixed",
+    }
+
+
+def mark_complaints_seen(conn: sqlite3.Connection, agent_id: int) -> None:
+    conn.execute(
+        "UPDATE agents SET complaints_seen_at = ? WHERE id = ?",
+        (now_iso(), int(agent_id)),
+    )
+
+
+def set_complaint_customers(
+    conn: sqlite3.Connection, complaint_id: int, customer_ids: list[int]
+) -> None:
+    """Tag customers on one complaint. Primary customer_id on the row stays the first id."""
+    seen: set[int] = set()
+    ordered: list[int] = []
+    for raw in customer_ids:
+        cid = int(raw)
+        if cid in seen:
+            continue
+        seen.add(cid)
+        ordered.append(cid)
+    conn.execute("DELETE FROM complaint_customers WHERE complaint_id = ?", (int(complaint_id),))
+    for cid in ordered:
+        conn.execute(
+            "INSERT INTO complaint_customers(complaint_id, customer_id) VALUES(?, ?)",
+            (int(complaint_id), cid),
+        )
+
+
+def complaint_customers(conn: sqlite3.Connection, complaint_id: int) -> list[dict]:
+    return [
+        {"id": int(r["id"]), "name": r["name"] or "", "phone": r["phone"] or "",
+         "upstream_id": r["upstream_id"] or ""}
+        for r in conn.execute(
+            "SELECT c.id, c.name, c.phone, "
+            "(SELECT cn.upstream_id FROM connections cn WHERE cn.customer_id = c.id "
+            " AND trim(COALESCE(cn.upstream_id, '')) != '' "
+            " ORDER BY CASE cn.provider WHEN 'railtel' THEN 0 ELSE 1 END, cn.id LIMIT 1) "
+            "AS upstream_id "
+            "FROM complaint_customers cc JOIN customers c ON c.id = cc.customer_id "
+            "WHERE cc.complaint_id = ? ORDER BY c.name COLLATE NOCASE",
+            (int(complaint_id),),
+        )
+    ]
+
+
+def attach_tagged_customers(conn: sqlite3.Connection, rows) -> list[dict]:
+    """Add tagged_customers / tagged_count onto each complaint row."""
+    out = [dict(r) for r in rows]
+    ids = [int(r["id"]) for r in out]
+    by: dict[int, list] = {i: [] for i in ids}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        for r in conn.execute(
+            f"SELECT cc.complaint_id, c.id, c.name, c.phone "
+            f"FROM complaint_customers cc JOIN customers c ON c.id = cc.customer_id "
+            f"WHERE cc.complaint_id IN ({marks}) ORDER BY c.name COLLATE NOCASE",
+            ids,
+        ):
+            by[int(r["complaint_id"])].append(
+                {"id": int(r["id"]), "name": r["name"] or "", "phone": r["phone"] or ""}
+            )
+    for row in out:
+        tagged = by.get(int(row["id"])) or [{
+            "id": int(row["customer_id"]),
+            "name": row.get("customer_name") or "",
+            "phone": row.get("customer_phone") or "",
+        }]
+        row["tagged_customers"] = tagged
+        row["tagged_count"] = len(tagged)
+    return out
+
+
+def open_complaint_by_customer(conn: sqlite3.Connection) -> dict[int, int]:
+    """customer_id -> latest open complaint id, including tagged customers."""
+    out: dict[int, int] = {}
+    for r in conn.execute(
+        "SELECT customer_id, MAX(id) AS id FROM complaints WHERE status != 'fixed' GROUP BY customer_id"
+    ):
+        out[int(r["customer_id"])] = int(r["id"])
+    for r in conn.execute(
+        "SELECT cc.customer_id, MAX(cp.id) AS id FROM complaint_customers cc "
+        "JOIN complaints cp ON cp.id = cc.complaint_id "
+        "WHERE cp.status != 'fixed' GROUP BY cc.customer_id"
+    ):
+        out[int(r["customer_id"])] = int(r["id"])
+    return out
+
+
+def overlapping_open_area_complaint(
+    conn: sqlite3.Connection, customer_ids: list[int]
+) -> dict | None:
+    """Open complaint that already tags more than one of these customers."""
+    ids = [int(x) for x in customer_ids]
+    if len(ids) < 2:
+        return None
+    marks = ",".join("?" * len(ids))
+    row = conn.execute(
+        f"SELECT cp.id, cp.title, COUNT(cc.customer_id) AS n "
+        f"FROM complaints cp JOIN complaint_customers cc ON cc.complaint_id = cp.id "
+        f"WHERE cp.status != 'fixed' AND cc.customer_id IN ({marks}) "
+        f"GROUP BY cp.id HAVING n > 1 ORDER BY n DESC, cp.id DESC LIMIT 1",
+        ids,
+    ).fetchone()
+    if not row:
+        return None
+    return {"id": int(row["id"]), "title": row["title"] or "", "count": int(row["n"])}
 
 
 def get_complaint(conn: sqlite3.Connection, complaint_id: int) -> sqlite3.Row | None:
@@ -3144,6 +3741,28 @@ def recent_fixed_complaints(
         f"WHERE {' AND '.join(where)} ORDER BY cp.resolved_at DESC, cp.id DESC LIMIT ?",
         [*params, limit],
     ).fetchall()
+
+
+def complaint_ratings(conn: sqlite3.Connection, *, days: int = 30) -> dict:
+    """Customer stars per technician over the last `days`, plus the low ones to call back."""
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    agents = [dict(r) for r in conn.execute(
+        "SELECT COALESCE(NULLIF(trim(resolved_by), ''), '—') AS who, COUNT(*) AS fixed, "
+        "COUNT(rating) AS rated, AVG(rating) AS avg_rating, "
+        "SUM(CASE WHEN rating <= 2 THEN 1 ELSE 0 END) AS low "
+        "FROM complaints WHERE status = 'fixed' AND resolved_at >= ? "
+        "GROUP BY who ORDER BY rated DESC, fixed DESC",
+        (since,),
+    )]
+    low = conn.execute(
+        "SELECT cp.id, cp.title, cp.rating, cp.rating_comment, cp.rated_at, cp.resolved_by, "
+        "cp.customer_id, c.name AS customer_name, c.phone AS customer_phone "
+        "FROM complaints cp JOIN customers c ON c.id = cp.customer_id "
+        "WHERE cp.rating <= 2 AND cp.rated_at >= ? ORDER BY cp.rated_at DESC LIMIT 20",
+        (since,),
+    ).fetchall()
+    return {"agents": [a for a in agents if a["rated"]], "low": low, "days": days,
+            "rated": sum(a["rated"] for a in agents), "fixed": sum(a["fixed"] for a in agents)}
 
 
 def _complaint_scope(

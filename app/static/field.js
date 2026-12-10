@@ -24,6 +24,8 @@
 
   function watchForms() {
     document.querySelectorAll("form.js-geo").forEach(function (form) {
+      if (form.getAttribute("data-geo-bound") === "1") return;
+      form.setAttribute("data-geo-bound", "1");
       if (!form.querySelector("[name=lat]")) {
         ["lat", "lng", "accuracy"].forEach(function (name) {
           var input = document.createElement("input");
@@ -39,14 +41,45 @@
           { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 }
         );
       }
-      form.addEventListener("submit", function () {
+      form.addEventListener("submit", function (event) {
+        if (event.defaultPrevented) return;
+        if (form.getAttribute("data-geo-ready") === "1") return;
+        var onInput = form.querySelector("[name=on]");
+        if (onInput && /^(0|off|false|no)$/i.test(onInput.value || "")) return;
+        // Portal queue must not wait on GPS — that made Renew / Check status look dead.
+        if (isPortalJobForm(form)) return;
         if (!navigator.geolocation) return;
         var lat = form.querySelector("[name=lat]");
         if (lat && lat.value) return;
+        event.preventDefault();
+        if (form.getAttribute("data-geo-wait") === "1") return;
+        form.setAttribute("data-geo-wait", "1");
+        var btn = form.querySelector("[type=submit], button:not([type]), button[type=submit]");
+        var previous = btn ? btn.textContent : "";
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Getting location…";
+        }
+        function finish() {
+          form.setAttribute("data-geo-ready", "1");
+          form.removeAttribute("data-geo-wait");
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = previous;
+          }
+          if (typeof form.requestSubmit === "function") {
+            form.requestSubmit();
+          } else {
+            form.submit();
+          }
+        }
         navigator.geolocation.getCurrentPosition(
-          function (pos) { fillForm(form, pos); },
-          function () {},
-          { enableHighAccuracy: true, timeout: 4000, maximumAge: 30000 }
+          function (pos) {
+            fillForm(form, pos);
+            finish();
+          },
+          function () { finish(); },
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
         );
       });
     });
@@ -122,7 +155,8 @@
   }
 
   function pingLoop() {
-    if (dutyState() === "off") return;
+    // Only collectors with Field login on. Admin has no data-field-duty.
+    if (dutyState() !== "on") return;
     if (!navigator.geolocation) return;
     function send() {
       navigator.geolocation.getCurrentPosition(
@@ -135,11 +169,11 @@
           );
         },
         function () {},
-        { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 }
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 }
       );
     }
     send();
-    setInterval(send, 180000);
+    setInterval(send, 60000);
   }
 
   function copyFallback(text) {
@@ -291,6 +325,128 @@
     });
   }
 
+  function isPortalJobForm(form) {
+    if (!form || form.tagName !== "FORM") return false;
+    if ((form.method || "get").toLowerCase() === "get") return false;
+    if (form.querySelector("input[type=file]")) return false;
+    var path = (form.getAttribute("action") || "").split("?")[0];
+    return (
+      /\/connections\/\d+\/(action|collect-later)$/.test(path) ||
+      /\/customers\/\d+\/check-all$/.test(path) ||
+      /\/jobs\/\d+\/(confirm|cancel|retry|otp)$/.test(path) ||
+      /\/providers\/[^/]+\/[^/]+$/.test(path) ||
+      /\/ott\/sync$/.test(path)
+    );
+  }
+
+  function portalFallbackUrl(form) {
+    var path = (form.getAttribute("action") || "").split("?")[0];
+    var job = path.match(/\/jobs\/(\d+)\/(confirm|cancel|retry|otp)$/);
+    if (job) return "/jobs/" + job[1];
+    var next = form.querySelector("[name=next]");
+    var dest = ((next && next.value) || "").trim();
+    if (dest.charAt(0) === "/" && dest.charAt(1) !== "/") return dest;
+    return "";
+  }
+
+  function submitPortalJob(form) {
+    if (form.getAttribute("data-job-sent") === "1") return;
+    form.setAttribute("data-job-sent", "1");
+    var btn = form.querySelector("[type=submit], button:not([type]), button[type=submit]");
+    var previous = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Queuing…";
+    }
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 12000);
+    function go(url) {
+      if (!url) return false;
+      window.location.replace(url);
+      return true;
+    }
+    function recover() {
+      // Never POST again — the first fetch often already queued the job.
+      clearTimeout(timer);
+      if (!go(portalFallbackUrl(form))) window.location.reload();
+    }
+    var postUrl = form.getAttribute("action") || window.location.href;
+    fetch(postUrl, {
+      method: (form.getAttribute("method") || "POST").toUpperCase(),
+      body: new FormData(form),
+      credentials: "same-origin",
+      redirect: "manual",
+      headers: { "X-Requested-With": "fetch", "Accept": "application/json" },
+      signal: controller.signal
+    }).then(function (res) {
+      clearTimeout(timer);
+      if (res.status === 403) {
+        form.removeAttribute("data-job-sent");
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = previous;
+        }
+        showDutyPrompt();
+        return;
+      }
+      // 303 with redirect:manual is opaque — Location is hidden. Use the form dest.
+      if (res.type === "opaqueredirect" || res.status === 0) {
+        if (!go(portalFallbackUrl(form))) window.location.reload();
+        return;
+      }
+      var loc = res.headers.get("Location");
+      if (res.status >= 300 && res.status < 400 && loc) {
+        go(loc);
+        return;
+      }
+      var ctype = (res.headers.get("Content-Type") || "").toLowerCase();
+      if (ctype.indexOf("json") !== -1) {
+        return res.json().then(function (data) {
+          if (data && data.redirect && go(data.redirect)) return;
+          if (!go(portalFallbackUrl(form))) throw new Error("no-redirect");
+        });
+      }
+      if (res.status === 502 || res.status === 503 || res.status === 504 || !res.ok) {
+        throw new Error("bad-gateway");
+      }
+      if (!go(portalFallbackUrl(form))) go(res.url || window.location.href);
+    }).catch(recover);
+  }
+
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!isPortalJobForm(form)) return;
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    submitPortalJob(form);
+  });
+
+  function stripFlashParams() {
+    try {
+      var url = new URL(location.href);
+      ["flash", "level", "wa", "wa_open"].forEach(function (key) {
+        url.searchParams.delete(key);
+      });
+      var next = url.pathname + url.search + url.hash;
+      if (next !== location.pathname + location.search + location.hash) {
+        history.replaceState(null, "", next);
+      }
+    } catch (err) {}
+  }
+
+  function autoHideFlash() {
+    var el = document.querySelector(".js-auto-flash");
+    if (!el || el.getAttribute("data-flash-timer") === "1") return;
+    el.setAttribute("data-flash-timer", "1");
+    setTimeout(function () {
+      el.classList.add("is-gone");
+      stripFlashParams();
+      setTimeout(function () {
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      }, 400);
+    }, 5000);
+  }
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", function () {
       watchForms();
@@ -299,6 +455,7 @@
       bindCopyIds();
       bindCustomerGpsButtons();
       bindDetailsDismiss();
+      autoHideFlash();
     });
   } else {
     watchForms();
@@ -307,5 +464,6 @@
     bindCopyIds();
     bindCustomerGpsButtons();
     bindDetailsDismiss();
+    autoHideFlash();
   }
 })();

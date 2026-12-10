@@ -1,0 +1,65 @@
+{% extends "help/base.html" %}
+{% from "help/_bi.html" import bi_title %}
+{% from "help/_speed.html" import wifi_prep %}
+{% block title %}Internet down? · ಇಂಟರ್ನೆಟ್{% endblock %}
+
+{% block content %}
+<section class="pay-card help-hero help-hero-compact">
+  {{ bi_title("ಇಂಟರ್ನೆಟ್ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲವೇ?", "Internet not working?") }}
+</section>
+
+<section class="help-guide" aria-label="How we help">
+  <p class="help-guide-head">How we help · ಹೇಗೆ ಸಹಾಯ</p>
+  <div class="help-guide-grid">
+    <a class="help-step" href="#phone">
+      <span class="help-step-n">1</span>
+      <img src="/static/help/step-live.png" alt="">
+      <span class="help-step-en">Check live status</span>
+      <span class="help-step-kn">ಲೈವ್ ಸ್ಟೇಟಸ್</span>
+    </a>
+    <a class="help-step help-step-link" href="https://www.speedtest.net/" target="_blank" rel="noopener noreferrer">
+      <span class="help-step-n">2</span>
+      <img src="/static/help/step-speed.png" alt="">
+      <span class="help-step-en">Run speed test ↗</span>
+      <span class="help-step-kn">ಸ್ಪೀಡ್ ಟೆಸ್ಟ್</span>
+    </a>
+    <div class="help-step">
+      <span class="help-step-n">3</span>
+      <img src="/static/help/step-red.png" alt="">
+      <span class="help-step-en">Red light on modem?</span>
+      <span class="help-step-kn">ಕೆಂಪು ಲೈಟ್?</span>
+    </div>
+    <div class="help-step">
+      <span class="help-step-n">4</span>
+      <img src="/static/help/step-visit.png" alt="">
+      <span class="help-step-en">Restart or technician visit</span>
+      <span class="help-step-kn">ರಿಸ್ಟಾರ್ಟ್ / ಭೇಟಿ</span>
+    </div>
+  </div>
+  {{ wifi_prep() }}
+</section>
+
+{% if error %}
+<section class="pay-card pay-alert">{{ error }}</section>
+{% endif %}
+
+<section class="pay-card help-lookup-card">
+  <form method="post" action="/help/line" class="pay-form help-lookup-form">
+    <div class="help-phone-row">
+      <label class="pay-label" for="phone">
+        Registered mobile
+        <span class="help-kn-inline">ನೋಂದಾಯಿತ ಮೊಬೈಲ್</span>
+      </label>
+      <input class="pay-input pay-input-phone" id="phone" name="phone" type="tel"
+             inputmode="tel" autocomplete="tel"
+             placeholder="10-digit number" value="{{ phone or '' }}" required autofocus>
+    </div>
+    <button type="submit" class="pay-btn pay-btn-primary pay-btn-wide help-lookup-btn">
+      Check my connection
+      <span class="help-kn-inline">· ಕನೆಕ್ಷನ್ ಪರಿಶೀಲಿಸಿ</span>
+    </button>
+  </form>
+</section>
+{% endblock %}
+
+{% block footer %}{% endblock %}

@@ -29,13 +29,6 @@
       Settle
     </span>
   </a>
-  {% elif can('payments') or can('agents') %}
-  <a href="/field" class="{% if active == 'field' %}on{% endif %}">
-    <span class="v2-nav-item">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/></svg>
-      Field
-    </span>
-  </a>
   {% endif %}
   <a href="/v2/menu" class="{% if active == 'menu' %}on{% endif %}">
     <span class="v2-nav-item">

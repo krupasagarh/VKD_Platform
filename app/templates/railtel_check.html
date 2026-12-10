@@ -83,6 +83,12 @@
             <button class="btn btn-small btn-primary" type="submit">Fetch latest status</button>
           </form>
           {% endif %}
+          {% if r.customer_id %}
+          <form class="inline-form" method="post" action="/customers/{{ r.customer_id }}/line-help" data-duty-free>
+            <input type="hidden" name="connection_id" value="{{ r.connection_id }}">
+            <button class="btn btn-small" type="submit">Line down help</button>
+          </form>
+          {% endif %}
         </td>
       </tr>
     {% endfor %}

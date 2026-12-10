@@ -1,0 +1,230 @@
+{% extends "help/base.html" %}
+{% from "help/_bi.html" import bi_title, bi_lead, bi_hint %}
+{% from "help/_modem.html" import modem %}
+{% from "help/_speed.html" import plan_badge, speed_check %}
+{% block title %}Line check · ಲೈನ್ ಚೆಕ್{% endblock %}
+
+{% block content %}
+{% set s = s %}
+
+{% if s.expired %}
+<section class="pay-card pay-warn">
+  <p class="help-en">Plan looks expired{% if s.expiry_date %} ({{ s.expiry_date|nice_date }}){% endif %}. Pay to restore, or continue if the modem light is the issue.</p>
+  <p class="help-kn-line">ಪ್ಲಾನ್ ಅವಧಿ ಮುಗಿದಂತೆ ಕಾಣುತ್ತದೆ{% if s.expiry_date %} ({{ s.expiry_date|nice_date }}){% endif %}.</p>
+  <a class="pay-btn pay-btn-upi pay-btn-wide" href="{{ s.pay_url }}" style="margin-top:12px">Pay bill · ಬಿಲ್ ಪಾವತಿ</a>
+</section>
+{% endif %}
+
+{% if s.step == 'checking' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('off') }}
+  {{ bi_title("ರೈಲ್‌ಟೆಲ್ ಸರ್ವರ್‌ನಿಂದ ಸ್ಪೀಡ್ ಮತ್ತು ಸ್ಟೇಟಸ್ ತೆಗೆಯುತ್ತಿದ್ದೇವೆ…", "Fetching speed and status from Railtel server…") }}
+  {{ bi_lead("ನಿಮ್ಮ ಕನೆಕ್ಷನ್", "Your connection") }}
+  {{ bi_hint("ಸಾಮಾನ್ಯವಾಗಿ ಒಂದು ನಿಮಿಷದಲ್ಲಿ ಆಗುತ್ತದೆ.", "This usually takes under a minute.") }}
+</section>
+
+{% elif s.step == 'online' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('ok') }}
+  <p class="help-up help-title">Your internet is online now</p>
+  <p class="help-kn-line">ನಿಮ್ಮ ಇಂಟರ್ನೆಟ್ ಈಗ ಚಾಲನೆಯಲ್ಲಿದೆ</p>
+  {{ bi_lead(
+    ("ಆನ್‌ಲೈನ್ ಆದದ್ದು " ~ s.link_since_human ~ " ಇಂದ.") if s.link_since_human else "ಲೈನ್ ಈಗ ಅಪ್ ಆಗಿದೆ.",
+    ("Up since " ~ s.link_since_human ~ ".") if s.link_since_human else "The line is up."
+  ) }}
+  {{ plan_badge(s) }}
+</section>
+{{ speed_check(s) }}
+
+{% elif s.step == 'area' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('off') }}
+  <p class="help-down help-title">Outage in your area</p>
+  <p class="help-kn-line">ನಿಮ್ಮ ಪ್ರದೇಶದಲ್ಲಿ ಔಟೇಜ್ ಇದೆ</p>
+  {{ bi_lead(
+    "ನಾವು ಈಗಾಗಲೇ ಕೆಲಸ ಮಾಡುತ್ತಿದ್ದೇವೆ. ಮೋಡೆಮ್ ರಿಸ್ಟಾರ್ಟ್ ಬೇಕಿಲ್ಲ. ಸರಿಆದಾಗ ತಿಳಿಸುತ್ತೇವೆ.",
+    "We are already working on it. You do not need to restart the modem. We will update you when it is back."
+  ) }}
+</section>
+
+{% elif s.step == 'ask' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('red') }}
+  <p class="help-down help-title">Line is down</p>
+  <p class="help-kn-line">ಲೈನ್ ಡೌನ್ ಆಗಿದೆ</p>
+  <p class="pay-lead">
+    {% if s.link_since_human %}
+    <span class="help-en">Down since <strong>{{ s.link_since_human }}</strong>{% if s.down_for %} · {{ s.down_for }}{% endif %}.</span>
+    <span class="help-kn-line">ಡೌನ್ ಆದದ್ದು <strong>{{ s.link_since_human }}</strong>{% if s.down_for %} · {{ s.down_for }}{% endif %}.</span>
+    {% else %}
+    <span class="help-en">We cannot see your modem online right now.</span>
+    <span class="help-kn-line">ಮೋಡೆಮ್ ಈಗ ಆನ್‌ಲೈನ್ ಕಾಣುತ್ತಿಲ್ಲ.</span>
+    {% endif %}
+  </p>
+  {% if s.checked_human %}{{ bi_hint("ಕೊನೆಯ ಚೆಕ್ " ~ s.checked_human ~ ".", "Last checked " ~ s.checked_human ~ ".") }}{% endif %}
+</section>
+<section class="pay-card">
+  <h2 class="help-q">Is there a red light on the modem?</h2>
+  <p class="help-kn-line help-q-kn">ಮೋಡೆಮ್‌ನಲ್ಲಿ ಕೆಂಪು ಲೈಟ್ ಉರಿಯುತ್ತಿದೆಯೇ?</p>
+  <p class="pay-hint help-led-legend">LOS / Alarm · ಕೆಂಪು ಲೈಟ್</p>
+  <div class="help-choices">
+    <form method="post" action="/help/s/{{ s.token }}/light">
+      <input type="hidden" name="red" value="yes">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-yes">
+        Yes, red light
+        <span class="help-kn-inline">ಹೌದು, ಕೆಂಪು ಲೈಟ್ ಇದೆ</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/light">
+      <input type="hidden" name="red" value="no">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-no">
+        No red light
+        <span class="help-kn-inline">ಇಲ್ಲ, ಕೆಂಪು ಲೈಟ್ ಇಲ್ಲ</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'reboot' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('off') }}
+  {% if s.speed_rebooted %}
+  {{ bi_title("ಮೋಡೆಮ್ ಒಮ್ಮೆ ರಿಸ್ಟಾರ್ಟ್ ಮಾಡಿ", "Restart the modem once") }}
+  {{ bi_lead("ರಿಸ್ಟಾರ್ಟ್ ನಂತರ ಮತ್ತೆ ಸ್ಪೀಡ್ ಟೆಸ್ಟ್ ಮಾಡುತ್ತೀರಿ.", "After this restart you will test the speed again.") }}
+  {% else %}
+  {{ bi_title("ಮೋಡೆಮ್ ರಿಸ್ಟಾರ್ಟ್ ಮಾಡಿ", "Restart the modem") }}
+  {% endif %}
+  <ol class="help-steps">
+    <li>
+      <span class="help-en">Switch the modem <strong>off</strong> from the power socket.</span>
+      <span class="help-kn-line">ಪವರ್ ಸಾಕೆಟ್‌ನಿಂದ ಮೋಡೆಮ್ <strong>ಆಫ್</strong> ಮಾಡಿ.</span>
+    </li>
+    <li>
+      <span class="help-en">Wait <strong>2 minutes</strong>.</span>
+      <span class="help-kn-line"><strong>2 ನಿಮಿಷ</strong> ಕಾಯಿರಿ.</span>
+    </li>
+    <li>
+      <span class="help-en">Switch it <strong>on</strong> again.</span>
+      <span class="help-kn-line">ಮತ್ತೆ <strong>ಆನ್</strong> ಮಾಡಿ.</span>
+    </li>
+  </ol>
+  <div class="help-timer" id="help-timer" data-seconds="120">2:00</div>
+  <p class="pay-hint" id="help-timer-note">
+    <span class="help-en">Keep it off until this timer finishes.</span>
+    <span class="help-kn-line">ಟೈಮರ್ ಮುಗಿಯುವವರೆಗೆ ಆಫ್‌ನಲ್ಲಿಯೇ ಇರಲಿ.</span>
+  </p>
+  <form method="post" action="/help/s/{{ s.token }}/rebooted">
+    <button type="submit" class="pay-btn pay-btn-primary pay-btn-wide" id="help-reboot-btn">
+      I have switched it on
+      <span class="help-kn-inline">ನಾನು ಆನ್ ಮಾಡಿದ್ದೇನೆ</span>
+    </button>
+  </form>
+</section>
+
+{% elif s.step == 'waiting' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('off') }}
+  {{ bi_title("ಮತ್ತೆ ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇವೆ…", "Checking again…") }}
+  {% if s.speed_rebooted %}
+  {{ bi_lead(
+    "ರಿಸ್ಟಾರ್ಟ್ ನಂತರ ಲೈನ್ ಬಂದರೆ ಮತ್ತೆ ಸ್ಪೀಡ್ ಟೆಸ್ಟ್ ಮಾಡಿ.",
+    "Once the line is up after the restart, test the speed again."
+  ) }}
+  {% else %}
+  {{ bi_lead(
+    "ರಿಸ್ಟಾರ್ಟ್ ನಂತರ ಸಾಮಾನ್ಯವಾಗಿ ಒಂದು ನಿಮಿಷದಲ್ಲಿ ಲೈನ್ ಬರುತ್ತದೆ.",
+    "After a restart the line usually comes up within a minute."
+  ) }}
+  {% endif %}
+  {{ bi_hint("ಈ ಪುಟದಲ್ಲಿಯೇ ಇರಿ.", "Stay on this page.") }}
+</section>
+
+{% elif s.step == 'up' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('ok') }}
+  <p class="help-up help-title">Your internet is back online</p>
+  <p class="help-kn-line">ನಿಮ್ಮ ಇಂಟರ್ನೆಟ್ ಮತ್ತೆ ಬಂದಿದೆ</p>
+  {% if s.speed_rebooted %}
+  {{ bi_lead("ರಿಸ್ಟಾರ್ಟ್ ಆಯಿತು. ಈಗ ಮತ್ತೆ ಸ್ಪೀಡ್ ಟೆಸ್ಟ್ ಮಾಡಿ.", "Restart done. Test the speed again now.") }}
+  {% else %}
+  {{ bi_lead("ಮೋಡೆಮ್ ರಿಸ್ಟಾರ್ಟ್‌ನಿಂದ ಸರಿಆಯಿತು. ಈ ಪುಟ ಮುಚ್ಚಬಹುದು.", "The modem restart fixed it. You can close this page.") }}
+  {% endif %}
+  {{ plan_badge(s) }}
+</section>
+{{ speed_check(s) }}
+
+{% elif s.step == 'ticket' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ modem('red' if s.red_light else 'off') }}
+  {{ bi_title("ಟೆಕ್ನೀಷಿಯನ್ ಭೇಟಿ ಏರ್ಪಾಡಾಗಿದೆ", "Technician visit arranged") }}
+  {% if s.complaint_category == 'internet_speed' %}
+  {{ bi_lead(
+    "ಸ್ಪೀಡ್ ಇನ್ನೂ ಕಡಿಮೆ ಇದೆ. ಟೆಕ್ನೀಷಿಯನ್ ಅನ್ನು ಅಸೈನ್ ಮಾಡಿದ್ದೇವೆ. ನಾವು ಕಾಲ್ ಮಾಡುತ್ತೇವೆ.",
+    "Speed is still low after the restart. A technician has been assigned and we will call you."
+  ) }}
+  {% else %}
+  {{ bi_lead(
+    ("ಕೆಂಪು ಲೈಟ್ ಇದೆ, ಲೈನ್ ಡೌನ್." if s.red_light else "ರಿಸ್ಟಾರ್ಟ್ ನಂತರವೂ ಲೈನ್ ಬಂದಿಲ್ಲ.") ~ " ನಾವು ನಿಮಗೆ ಕಾಲ್ ಮಾಡಿ ಟೆಕ್ನೀಷಿಯನ್ ಕಳುಹಿಸುತ್ತೇವೆ.",
+    ("Link down with red light. " if s.red_light else "Still down after the modem restart. ") ~ "We will call you back and send a technician."
+  ) }}
+  {% endif %}
+  {% if s.complaint_id %}
+  {{ bi_hint("ಕಂಪ್ಲೈಂಟ್ #" ~ s.complaint_id ~ ((" · " ~ s.agent_name) if s.agent_name else "") ~ ".", "Complaint #" ~ s.complaint_id ~ ((" · " ~ s.agent_name) if s.agent_name else "") ~ ".") }}
+  {% endif %}
+</section>
+
+{% else %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ bi_title("ಇದು ರೈಲ್‌ಟೆಲ್ ಇಂಟರ್ನೆಟ್‌ಗಾಗಿ", "This helper is for Railtel internet") }}
+  {{ bi_lead("ಕೇಬಲ್ TVಗೆ " ~ operator ~ " ಗೆ ಕರೆ ಮಾಡಿ.", "For cable TV, call " ~ operator ~ ".") }}
+</section>
+{% endif %}
+{% endblock %}
+
+{% block footer %}
+<a href="/help/line">← Start again · ಮತ್ತೆ ಶುರು</a>
+{% endblock %}
+
+{% block scripts %}
+{% if s.poll %}
+<script>
+(function () {
+  var tokenStep = {{ s.step|tojson }};
+  function tick() {
+    fetch("/help/s/{{ s.token }}/status", { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.step && d.step !== tokenStep) location.reload();
+      })
+      .catch(function () {});
+  }
+  setInterval(tick, 3000);
+})();
+</script>
+{% endif %}
+{% if s.step == 'reboot' %}
+<script>
+(function () {
+  var el = document.getElementById("help-timer");
+  var note = document.getElementById("help-timer-note");
+  if (!el) return;
+  var left = parseInt(el.getAttribute("data-seconds") || "120", 10);
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function draw() {
+    var m = Math.floor(left / 60), s = left % 60;
+    el.textContent = m + ":" + pad(s);
+    if (left <= 0) {
+      el.textContent = "0:00";
+      if (note) note.innerHTML = '<span class="help-en">Switch the modem on now, then tap below.</span><span class="help-kn-line">ಈಗ ಮೋಡೆಮ್ ಆನ್ ಮಾಡಿ, ನಂತರ ಕೆಳಗೆ ಒತ್ತಿ.</span>';
+    }
+  }
+  draw();
+  var t = setInterval(function () {
+    left -= 1;
+    if (left <= 0) { left = 0; clearInterval(t); }
+    draw();
+  }, 1000);
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -5,6 +5,8 @@ later without scraping HTML.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -40,7 +42,7 @@ def _money(row: dict, *keys: str) -> dict:
 # --------------------------------------------------------------------------- #
 
 @router.get("/stats")
-async def api_stats(request: Request):
+def api_stats(request: Request):
     agent = getattr(request.state, "agent", None)
     collector_id = auth.collector_id_for(agent)
     with connection() as conn:
@@ -49,12 +51,15 @@ async def api_stats(request: Request):
             agent_scope=auth.agent_provider_scope(agent) or "",
             collector_id=collector_id,
         )
+        due_scale = auth.showcase_due_scale(conn, agent)
+        if due_scale < 1:
+            stats = auth.apply_showcase_dues(stats, due_scale)
     stats["by_provider"] = _rows(stats["by_provider"])
     return _money(stats, "outstanding_paise", "collected_today_paise", "collected_month_paise")
 
 
 @router.get("/customers")
-async def api_customers(request: Request, q: str = "", provider: str = "", view: str = "", area: str = "", page: int = 1):
+def api_customers(request: Request, q: str = "", provider: str = "", view: str = "", area: str = "", page: int = 1):
     agent = getattr(request.state, "agent", None)
     with connection() as conn:
         result = repo.search_customers(
@@ -76,7 +81,7 @@ async def api_customers(request: Request, q: str = "", provider: str = "", view:
 
 
 @router.get("/customers/{customer_id}")
-async def api_customer(request: Request, customer_id: int):
+def api_customer(request: Request, customer_id: int):
     agent = getattr(request.state, "agent", None)
     with connection() as conn:
         customer = repo.get_customer(conn, customer_id)
@@ -98,7 +103,7 @@ async def api_customer(request: Request, customer_id: int):
 
 
 @router.get("/lookup")
-async def api_lookup(request: Request, q: str):
+def api_lookup(request: Request, q: str):
     """Find a connection by STB number, Railtel login, VC number or phone."""
     agent = _require(request, "customers_view")
     text = (q or "").strip()
@@ -124,7 +129,7 @@ async def api_lookup(request: Request, q: str):
 
 
 @router.get("/jobs")
-async def api_jobs(request: Request, status: str = "", limit: int = 100):
+def api_jobs(request: Request, status: str = "", limit: int = 100):
     agent = _require(request, "portal_actions")
     with connection() as conn:
         rows = repo.list_jobs(
@@ -134,7 +139,7 @@ async def api_jobs(request: Request, status: str = "", limit: int = 100):
 
 
 @router.get("/bills")
-async def api_bills(request: Request, status: str = "open", limit: int = 100):
+def api_bills(request: Request, status: str = "open", limit: int = 100):
     agent = _require(request, "bills")
     with connection() as conn:
         rows = repo.list_bills(
@@ -160,7 +165,7 @@ class PaymentIn(BaseModel):
 
 
 @router.post("/customers/{customer_id}/payments")
-async def api_record_payment(request: Request, customer_id: int, body: PaymentIn):
+def api_record_payment(request: Request, customer_id: int, body: PaymentIn):
     agent = _require(request, "payments")
     if body.renew:
         _require(request, "portal_actions")
@@ -169,15 +174,30 @@ async def api_record_payment(request: Request, customer_id: int, body: PaymentIn
         if exists is None:
             raise HTTPException(status_code=404, detail="Customer not found")
 
+        amount_paise = to_paise(body.amount)
+        agent_id = int(agent["id"]) if agent.get("id") else None
+        dup_since = (datetime.now() - timedelta(seconds=25)).strftime("%Y-%m-%d %H:%M:%S")
+        dup = conn.execute(
+            "SELECT id, receipt_no FROM payments WHERE customer_id = ? AND amount_paise = ? "
+            "AND ifnull(connection_id, 0) = ? AND ifnull(collected_agent_id, 0) = ? "
+            "AND created_at >= ? ORDER BY id DESC LIMIT 1",
+            (customer_id, amount_paise, body.connection_id or 0, agent_id or 0, dup_since),
+        ).fetchone()
+        if dup:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Already recorded as {dup['receipt_no']} — not entered twice.",
+            )
+
         payment_id = billing.record_payment(
             conn,
             customer_id=customer_id,
             connection_id=body.connection_id,
-            amount_paise=to_paise(body.amount),
+            amount_paise=amount_paise,
             mode=body.mode,
             reference=body.reference,
             collected_by=agent.get("name"),
-            collected_agent_id=int(agent["id"]) if agent.get("id") else None,
+            collected_agent_id=agent_id,
             paid_at=body.paid_at or now_iso(),
             notes=body.notes,
         )
@@ -244,7 +264,7 @@ class JobIn(BaseModel):
 
 
 @router.post("/connections/{connection_id}/jobs")
-async def api_create_job(request: Request, connection_id: int, body: JobIn):
+def api_create_job(request: Request, connection_id: int, body: JobIn):
     _require(request, "portal_actions")
     with transaction() as conn:
         row = conn.execute(
@@ -286,7 +306,7 @@ async def api_submit_otp(request: Request, job_id: int):
 
 
 @router.post("/jobs/{job_id}/confirm")
-async def api_confirm_job(request: Request, job_id: int):
+def api_confirm_job(request: Request, job_id: int):
     _require(request, "portal_actions")
     with transaction() as conn:
         if not job_queue.confirm_job(conn, job_id):
@@ -295,7 +315,7 @@ async def api_confirm_job(request: Request, job_id: int):
 
 
 @router.post("/jobs/{job_id}/cancel")
-async def api_cancel_job(request: Request, job_id: int):
+def api_cancel_job(request: Request, job_id: int):
     _require(request, "portal_actions")
     with transaction() as conn:
         if not job_queue.cancel_job(conn, job_id):
@@ -304,7 +324,7 @@ async def api_cancel_job(request: Request, job_id: int):
 
 
 @router.post("/jobs/{job_id}/retry")
-async def api_retry_job(request: Request, job_id: int):
+def api_retry_job(request: Request, job_id: int):
     _require(request, "portal_actions")
     with transaction() as conn:
         if not job_queue.retry_job(conn, job_id):
@@ -313,7 +333,7 @@ async def api_retry_job(request: Request, job_id: int):
 
 
 @router.post("/bills/run-checker")
-async def api_run_bill_checker(request: Request):
+def api_run_bill_checker(request: Request):
     _require(request, "bills")
     with transaction() as conn:
         summary = billing.run_bill_checker(conn)

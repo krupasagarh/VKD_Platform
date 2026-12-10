@@ -1,0 +1,342 @@
+{% extends "base.html" %}
+{% set active = "hathway_network" %}
+{% block title %}Hathway network · VK Platform{% endblock %}
+
+{% macro node_chip(n) %}
+<a class="hwn-node {% if n.id == selected %}on{% endif %}" href="/hathway-network?node={{ n.id }}#node-panel">
+  <span class="hwn-node-name">{{ n.name }}</span>
+  <small>{{ n.direct }} cust{% if n.total > n.direct %} · {{ n.total }} incl. after{% endif %}</small>
+</a>
+{% endmacro %}
+
+{% macro render_path(p, depth) %}
+<div class="hwn-path" style="margin-left: {{ depth * 18 }}px">
+  <div class="hwn-path-head">
+    {% if p.from %}<span class="subtle">↳ from {{ p.from.name }} ·</span>{% endif %}
+    <strong>{{ p.name }}</strong>
+  </div>
+  <div class="hwn-chain">
+    {% if depth == 0 %}<span class="hwn-office">Office</span>{% else %}<span class="hwn-office is-branch">{{ p.from.name }}</span>{% endif %}
+    {% for n in p.nodes %}<span class="hwn-arrow">→</span>{{ node_chip(n) }}{% endfor %}
+  </div>
+  {% for b in p.branches %}{{ render_path(b, depth + 1) }}{% endfor %}
+</div>
+{% endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Hathway network</h1>
+    <div class="subtle">
+      Office → paths → nodes → taps → customers. Tap a node to see the customers on it.
+      {{ tree.node_count }} node(s) · {{ tree.placed }} of {{ tree.hathway_active }} active Hathway connection(s) tagged.
+    </div>
+  </div>
+  <a class="btn" href="/hathway-network/network.xlsx">Download Excel</a>
+</div>
+
+{% macro send_progress(n, stage) %}
+{% set s = n[stage] %}
+{% if s.total %}
+<span class="subtle">
+  {{ s.sent }}/{{ s.total - s.skipped }} sent{% if s.failed %} · <span class="hwn-bad">{{ s.failed }} failed</span>{% endif %}{% if s.skipped %} · {{ s.skipped }} skipped{% endif %}
+  {% if s.sending %}· <strong>sending…</strong>{% endif %}
+</span>
+{% if can_edit and not s.sending and (s.pending or s.failed) %}
+<form class="inline-form" method="post" action="/hathway-network/notices/{{ n.id }}/resume">
+  <input type="hidden" name="stage" value="{{ stage }}">
+  <button class="btn btn-small" type="submit">{% if s.failed %}Retry{% else %}Resume{% endif %} sending</button>
+</form>
+{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% for s in suspects %}
+<div class="hwn-suspect">
+  <div>
+    <strong>Possible fault at {{ s.label }}</strong>
+    <div class="subtle">{{ s.complaints }} customers after this node complained since {{ s.first_at|nice_datetime }}
+      · {{ s.customers }} active customer(s) would be told.</div>
+  </div>
+  <a class="btn btn-small" href="/hathway-network?node={{ s.node_id }}#node-panel">{% if can_edit %}Open &amp; report outage{% else %}Open node{% endif %}</a>
+</div>
+{% endfor %}
+
+<div class="hwn-layout {% if panel %}has-panel{% endif %}">
+  <div class="hwn-main">
+    {% if notices %}
+    <div class="card" id="notices">
+      <div class="card-head"><h2>Area notices</h2></div>
+      {% for n in notices %}
+      <div class="hwn-notice is-{{ n.status }} k-{{ n.kind }}">
+        <div class="hwn-notice-h">
+          <span class="badge {% if n.status == 'open' %}{% if n.kind == 'outage' %}badge-bad{% else %}badge-warn{% endif %}{% endif %}">
+            {{ n.kind_label }}{% if n.status == 'closed' %} · over{% endif %}</span>
+          {% if n.node_id %}<a href="/hathway-network?node={{ n.node_id }}#node-panel"><strong>{{ n.node_label }}</strong></a>{% else %}<strong>{{ n.node_label }}</strong>{% endif %}
+          <span class="subtle">· {{ n.area }}</span>
+        </div>
+        <div class="subtle">
+          {% if n.reason %}{{ n.reason }} · {% endif %}
+          {% if n.kind == 'maintenance' %}{{ n.starts_at }}{% if n.ends_at %} – {{ n.ends_at }}{% endif %} · {% elif n.eta %}back by {{ n.eta }} · {% endif %}
+          by {{ n.created_by or '—' }}, {{ n.created_at|nice_datetime }}
+          {% if n.closed_at %} · over {{ n.closed_at|nice_datetime }} ({{ n.closed_by or '—' }}){% endif %}
+        </div>
+        <div class="hwn-notice-sends">
+          <span>Notice:</span> {{ send_progress(n, 'notice') }}
+          {% if n.restored.total %}<span style="margin-left:10px">Restored:</span> {{ send_progress(n, 'restored') }}{% endif %}
+        </div>
+        {% if can_edit and n.status == 'open' %}
+        <form method="post" action="/hathway-network/notices/{{ n.id }}/close" class="hwn-inline" style="margin-top:6px"
+              onsubmit="return confirm('Mark this {{ n.kind_label|lower }} as over?')">
+          <label class="hwn-check"><input type="checkbox" name="tell" value="1" checked> WhatsApp “service restored”</label>
+          <label class="hwn-check"><input type="checkbox" name="fix_complaints" value="1" checked> Close their open complaints</label>
+          <button class="btn btn-small btn-primary" type="submit">{% if n.kind == 'maintenance' %}Work done{% else %}Service restored{% endif %}</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endfor %}
+      {% if notices|selectattr('notice.sending')|list or notices|selectattr('restored.sending')|list %}
+      <script>setTimeout(function () { location.reload(); }, 15000);</script>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-head"><h2>Paths</h2></div>
+      {% if tree.paths %}
+        {% for p in tree.paths %}{{ render_path(p, 0) }}{% endfor %}
+      {% else %}
+        <div class="empty">No paths yet.{% if can_edit %} Type the first one below.{% endif %}</div>
+      {% endif %}
+      {% if tree.orphans %}
+        <div class="subtle" style="margin-top:8px">Not connected to the office:
+          {% for n in tree.orphans %}{{ node_chip(n) }}{% endfor %}</div>
+      {% endif %}
+    </div>
+
+    {% if can_edit %}
+    <div class="card">
+      <div class="card-head"><h2>Network Excel</h2></div>
+      <div class="subtle" style="margin-bottom:8px">
+        One row per run of nodes: <strong>Office | Path | Node | Node | Node…</strong>.
+        A blank Path or blank node cell means “same as the row above”, so a row that starts further right
+        branches off the node above it. Upload the same file again after adding rows — existing nodes are kept.
+      </div>
+      <table class="hwn-sample">
+        <tr><th>Office</th><th>Path</th><th>Node</th><th>Node</th><th>Node</th></tr>
+        <tr><td>Office</td><td>Path-1</td><td>Node-1</td><td>Node-2</td><td></td></tr>
+        <tr><td></td><td>Path-1</td><td></td><td>Node-3</td><td>Node-4</td></tr>
+        <tr><td></td><td>Path-2</td><td>Node-1</td><td>Node-2</td><td></td></tr>
+      </table>
+      <div class="subtle" style="margin:6px 0 10px">Here Path-1 runs Node-1 → Node-2, and Node-1 also feeds Node-3 → Node-4.</div>
+      <form method="post" action="/hathway-network/grid" enctype="multipart/form-data" class="hwn-inline">
+        <input type="file" name="file" accept=".xlsx,.csv" required>
+        <button class="btn btn-primary" type="submit">Upload network</button>
+        <a class="btn" href="/hathway-network/network.xlsx">{% if tree.paths %}Download current{% else %}Download sample{% endif %}</a>
+      </form>
+    </div>
+
+    <details class="card">
+      <summary><strong>Type paths instead</strong></summary>
+      <form method="post" action="/hathway-network/paths" style="margin-top:10px">
+        <div class="field">
+          <label>One path per line. Start from the Office, or from an existing node to branch off it.</label>
+          <textarea name="paths" rows="4" required placeholder="Office → Path 1: Node-1 → Node-2 → Node-3
+Office → Path 2: Node-4 → Node-5
+Node-2 → Path 1: Node-6 → Node-7"></textarea>
+        </div>
+        <div class="subtle" style="margin:4px 0 10px">You can type → or -> or >. Nodes that already exist on that path are reused.</div>
+        <button class="btn btn-primary" type="submit">Add paths</button>
+      </form>
+    </details>
+
+    <details class="card">
+      <summary><strong>Place many customers from a sheet</strong></summary>
+      <form method="post" action="/hathway-network/import" enctype="multipart/form-data" style="margin-top:10px">
+        <div class="subtle" style="margin-bottom:8px">
+          Columns: <strong>STB</strong> (or VC number / phone), <strong>Path</strong>, <strong>Node</strong>, <strong>Tap</strong>.
+          Nodes must exist; missing taps are created. A customer already placed is moved.
+          Agents can also tag one customer at a time from the customer page.
+        </div>
+        <input type="file" name="file" accept=".xlsx,.csv" required>
+        <button class="btn" type="submit">Upload</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+
+  {% if panel %}
+  {% set nd = panel.node %}
+  <div class="hwn-panel" id="node-panel">
+    <div class="card">
+      <div class="subtle hwn-crumbs">
+        {% for c in panel.chain %}{% if not loop.first %} › {% endif %}<a href="/hathway-network?node={{ c.id }}#node-panel">{{ c.name }}</a>{% endfor %}
+      </div>
+      <div class="card-head" style="margin-top:4px">
+        <h2>{{ nd.name }}</h2>
+        <a class="btn btn-small" href="/hathway-network">Close</a>
+      </div>
+      <div class="subtle">
+        {% if nd.path_name %}{{ nd.path_name }}{% endif %}{% if nd.landmark %} · {{ nd.landmark }}{% endif %}
+        {% if nd.lat %} · <a href="https://maps.google.com/?q={{ nd.lat }},{{ nd.lng }}" target="_blank" rel="noopener">map</a>{% endif %}
+      </div>
+      {% if nd.notes %}<div class="subtle">{{ nd.notes }}</div>{% endif %}
+
+      <div class="hwn-kpis">
+        <div><b>{{ panel.counts.total }}</b><span>customers</span></div>
+        <div class="is-ok"><b>{{ panel.counts.active }}</b><span>active</span></div>
+        <div class="is-warn"><b>{{ panel.counts.expired }}</b><span>expired</span></div>
+        {% if panel.counts.other %}<div><b>{{ panel.counts.other }}</b><span>suspended / other</span></div>{% endif %}
+        {% if panel.counts.complaints %}<div class="is-bad"><b>{{ panel.counts.complaints }}</b><span>complaints open</span></div>{% endif %}
+      </div>
+      {% if panel.downstream_nodes %}
+      <div class="subtle">After this node: {{ panel.downstream_nodes }} node(s), {{ panel.downstream_customers }} more customer(s).
+        If {{ nd.name }} is down, {{ panel.counts.total + panel.downstream_customers }} customers are affected.</div>
+      {% endif %}
+      {% if panel.notice %}
+      <div class="hwn-notice-flag k-{{ panel.notice.kind }}">
+        {% if panel.notice.kind == 'maintenance' %}Planned maintenance{% else %}Outage{% endif %} open on {{ panel.notice.node_label }}
+        — <a href="#notices">see notices</a>
+      </div>
+      {% endif %}
+    </div>
+
+    {% if can_edit and nd.kind != 'office' and not panel.notice %}
+    <details class="card hwn-notice-form">
+      <summary><strong>Report outage</strong> <span class="subtle">· WhatsApp {{ panel.reach }} active customer(s) after this node</span></summary>
+      <form method="post" action="/hathway-network/nodes/{{ nd.id }}/notice" style="margin-top:10px">
+        <input type="hidden" name="kind" value="outage">
+        <div class="form-grid">
+          <div class="field"><label>Area name customers know</label>
+            <input type="text" name="area" value="{{ nd.landmark or '' }}" placeholder="Gandhinagar, near water tank"></div>
+          <div class="field"><label>Cause</label>
+            <input type="text" name="reason" placeholder="Main fibre cut"></div>
+          <div class="field"><label>Expected back by</label>
+            <input type="text" name="eta" placeholder="today 6 PM"></div>
+        </div>
+        <button class="btn btn-danger" type="submit" style="margin-top:8px"
+                onclick="return confirm('Send the outage WhatsApp to {{ panel.reach }} customer(s)?')">Report outage &amp; send</button>
+      </form>
+    </details>
+    <details class="card hwn-notice-form">
+      <summary><strong>Plan maintenance</strong> <span class="subtle">· tell customers in advance</span></summary>
+      <form method="post" action="/hathway-network/nodes/{{ nd.id }}/notice" style="margin-top:10px">
+        <input type="hidden" name="kind" value="maintenance">
+        <div class="form-grid">
+          <div class="field"><label>Area name customers know</label>
+            <input type="text" name="area" value="{{ nd.landmark or '' }}" placeholder="Gandhinagar, near water tank"></div>
+          <div class="field"><label>From</label>
+            <input type="text" name="starts_at" required placeholder="Sun 16 Nov, 2 PM"></div>
+          <div class="field"><label>To</label>
+            <input type="text" name="ends_at" placeholder="4 PM"></div>
+          <div class="field"><label>Work</label>
+            <input type="text" name="reason" placeholder="Replacing the node amplifier"></div>
+        </div>
+        <button class="btn btn-primary" type="submit" style="margin-top:8px"
+                onclick="return confirm('Send the maintenance WhatsApp to {{ panel.reach }} customer(s)?')">Save &amp; send notice</button>
+      </form>
+    </details>
+    {% endif %}
+
+    {% for t in panel.taps %}
+    <div class="card hwn-tap">
+      <div class="card-head">
+        <h3>Tap {{ t.name }} <span class="subtle">· {{ t.customers|length }} customer(s)</span>
+          {% if t.lat %}<a class="subtle" href="https://maps.google.com/?q={{ t.lat }},{{ t.lng }}" target="_blank" rel="noopener">map</a>{% endif %}</h3>
+        {% if can_edit %}
+        <div class="hwn-tap-actions">
+          <form class="js-geo" method="post" action="/hathway-network/nodes/{{ nd.id }}/location">
+            <input type="hidden" name="tap_id" value="{{ t.id }}">
+            <button class="btn btn-small" type="submit" title="Stand at the tap and press">Save tap location</button>
+          </form>
+          <form method="post" action="/hathway-network/taps/{{ t.id }}/delete" onsubmit="return confirm('Delete tap {{ t.name }}? Its customers stay on the node.')">
+            <button class="btn btn-small btn-danger" type="submit">Delete tap</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+      {% set rows = t.customers %}{% include "_hwn_customers.html" %}
+    </div>
+    {% endfor %}
+
+    {% if panel.no_tap %}
+    <div class="card hwn-tap">
+      <div class="card-head"><h3>Not on a tap yet <span class="subtle">· {{ panel.no_tap|length }}</span></h3></div>
+      {% set rows = panel.no_tap %}{% include "_hwn_customers.html" %}
+    </div>
+    {% endif %}
+
+    {% if not panel.taps and not panel.no_tap %}
+    <div class="card"><div class="empty">No taps or customers on this node yet.</div></div>
+    {% endif %}
+
+    {% if can_edit %}
+    <div class="card">
+      <div class="card-head"><h3>Place customers on this node</h3></div>
+      <form method="post" action="/hathway-network/nodes/{{ nd.id }}/customers">
+        <div class="form-grid">
+          <div class="field">
+            <label>Tap</label>
+            <select name="tap_id">
+              {% for t in panel.taps %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+              <option value="">No tap yet</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>STB / VC number / phone — one per line</label>
+            <textarea name="who" rows="3" required placeholder="N70130693206&#10;T403030168542&#10;9876543210"></textarea>
+          </div>
+        </div>
+        <button class="btn btn-primary" type="submit" style="margin-top:8px">Place</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Add taps</h3></div>
+      <form method="post" action="/hathway-network/nodes/{{ nd.id }}/taps" class="hwn-inline">
+        <input type="text" name="names" required placeholder="T1, T2, T3">
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </div>
+
+    <details class="card">
+      <summary><strong>Edit node</strong></summary>
+      <form method="post" action="/hathway-network/nodes/{{ nd.id }}/edit" style="margin-top:10px">
+        <div class="form-grid">
+          <div class="field"><label>Name</label><input type="text" name="name" value="{{ nd.name }}" required></div>
+          {% if nd.kind != 'office' %}
+          <div class="field"><label>Fed from</label>
+            <select name="parent_id">
+              {% if office_id %}<option value="{{ office_id }}" {% if office_id == nd.parent_id %}selected{% endif %}>Office</option>{% endif %}
+              {% for path, group in parents|groupby('path') %}
+              <optgroup label="{{ path or 'No path' }}">
+                {% for p in group %}{% if p.id != nd.id %}
+                <option value="{{ p.id }}" {% if p.id == nd.parent_id %}selected{% endif %}>{{ p.label }}</option>
+                {% endif %}{% endfor %}
+              </optgroup>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field"><label>Path</label><input type="text" name="path_name" value="{{ nd.path_name }}"></div>
+          {% endif %}
+          <div class="field"><label>Landmark</label><input type="text" name="landmark" value="{{ nd.landmark }}" placeholder="Near temple"></div>
+          <div class="field"><label>Notes</label><input type="text" name="notes" value="{{ nd.notes }}" placeholder="Optical node, 1:8 splitter"></div>
+        </div>
+        <button class="btn btn-primary" type="submit" style="margin-top:8px">Save</button>
+      </form>
+      <div class="hwn-inline" style="margin-top:12px">
+        <form class="js-geo" method="post" action="/hathway-network/nodes/{{ nd.id }}/location">
+          <button class="btn" type="submit" title="Stand at the node and press">Save node location (I'm at the node)</button>
+        </form>
+        {% if nd.kind != 'office' %}
+        <form method="post" action="/hathway-network/nodes/{{ nd.id }}/delete" onsubmit="return confirm('Delete node {{ nd.name }}? Its taps are deleted and its customers are removed from the map.')">
+          <button class="btn btn-danger" type="submit">Delete node</button>
+        </form>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

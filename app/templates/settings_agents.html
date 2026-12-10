@@ -39,6 +39,7 @@
   <input type="hidden" name="phone" value="{{ a.phone or '' }}">
   <input type="hidden" name="provider_scope" value="{{ a.provider_scope or 'both' }}">
   <input type="hidden" name="role" value="{{ a.role }}">
+  {% if a.limit_to_areas %}<input type="hidden" name="limit_to_areas" value="1">{% endif %}
   {% if include_active and a.active %}<input type="hidden" name="active" value="1" class="js-active-copy">{% endif %}
 {% endmacro %}
 
@@ -120,7 +121,7 @@
 <div class="page-head ag-page-head">
   <div>
     <h1>Agents &amp; access</h1>
-    <div class="subtle">ISP access decides which customers they see — Railtel + Hathway is the same list as the owner, including logins with no locality. Areas are field coverage only and do not hide customers.</div>
+    <div class="subtle">ISP access decides Railtel / Hathway. Tick “Only assigned areas” to hide every other locality (used for a showcase admin).</div>
   </div>
   <div class="spacer"></div>
   <button type="button" class="btn btn-primary ag-add-btn" data-open="ag-new">+ Add agent</button>
@@ -187,7 +188,7 @@
             <div class="subtle ag-username">{{ a.username }}</div>
           </td>
           <td><span class="badge">{{ role_label }}</span></td>
-          <td class="nowrap">{% if a.role == 'admin' or (a.provider_scope or 'both') == 'both' %}Railtel + Hathway{% elif a.provider_scope == 'railtel' %}Railtel{% else %}Hathway{% endif %}</td>
+          <td class="nowrap">{% if a.limit_to_areas %}Areas only · {% endif %}{% if (not a.limit_to_areas and a.role == 'admin') or (a.provider_scope or 'both') == 'both' %}Railtel + Hathway{% elif a.provider_scope == 'railtel' %}Railtel{% else %}Hathway{% endif %}</td>
           <td>{% if a.phone %}{{ phone_cell(a.phone, compact=true) }}{% else %}<span class="subtle">—</span>{% endif %}</td>
           <td class="nowrap">{% if show_all_areas %}All areas{% elif area_state.n %}{{ area_state.n }} area{% if area_state.n != 1 %}s{% endif %}{% else %}No areas{% endif %}</td>
           <td class="nowrap">{{ perm_n }} of {{ perm_total }}</td>
@@ -324,7 +325,11 @@
       </div>
       <div class="ag-card">
         <h3>Areas</h3>
-        <p class="subtle" style="margin-top:0">Field coverage only. Does not hide customers.</p>
+        <label class="check" style="margin:0 0 8px">
+          <input type="checkbox" name="limit_to_areas" value="1">
+          Only assigned areas (hide all other customers)
+        </label>
+        <p class="subtle" style="margin-top:0">Without that tick, areas are field coverage only and do not hide customers.</p>
         {{ area_fields([], false) }}
       </div>
       <div class="ag-card-foot ag-create-foot">
@@ -346,7 +351,7 @@
     {% if area|lower not in assigned_lower %}{% set area_state.all = false %}{% endif %}
   {% endfor %}
 {% endif %}
-{% if a.role == 'admin' %}{% set area_state.all = true %}{% endif %}
+{% if a.role == 'admin' and not a.limit_to_areas %}{% set area_state.all = true %}{% endif %}
 {% set is_self = current_agent and current_agent.id == a.id %}
 {% set role_label = 'Admin' if a.role == 'admin' else 'Collector' %}
 <div class="ag-overlay" id="ag-{{ a.id }}" hidden>
@@ -425,8 +430,14 @@
         {% if is_self %}<input type="hidden" name="active" value="1">{% endif %}
         <div class="ag-card js-track">
           <h3>Areas</h3>
-          <p class="subtle" style="margin-top:0">Field coverage only. Does not hide customers.</p>
-          {{ area_fields(assigned, area_state.all) }}
+          {% if not is_self %}
+          <label class="check" style="margin:0 0 8px">
+            <input type="checkbox" name="limit_to_areas" value="1" {% if a.limit_to_areas %}checked{% endif %}>
+            Only assigned areas (hide all other customers)
+          </label>
+          {% endif %}
+          <p class="subtle" style="margin-top:0">{% if a.limit_to_areas %}This login only sees the localities below.{% else %}Without the tick above, areas are field coverage only and do not hide customers.{% endif %}</p>
+          {{ area_fields(assigned, area_state.all and not a.limit_to_areas) }}
           <div class="ag-card-foot">
             <button class="btn js-save" type="submit" disabled>Save</button>
           </div>

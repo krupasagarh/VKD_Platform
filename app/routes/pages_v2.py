@@ -1,23 +1,27 @@
 """Mobile v2 UI — parallel to classic server-rendered pages."""
 from __future__ import annotations
 
+import json
+import time
 from urllib.parse import quote
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import auth, repo
+from .. import auth, field, repo, settlements
 from ..config import settings
-from ..db import connection, transaction
+from ..db import connection, log_activity, transaction
+from ..money import fmt_rupees, today
 from ..upstream import jobs as job_queue
 from ..upstream.providers import PROVIDERS
-from .pages import _list_qs, _render, railtel_check_context
+from .pages import _forbid_settlement, _list_qs, _redirect, _render, _settlement_agent_id, railtel_check_context
 from .pay_portal import pay_admin_context
 
 router = APIRouter(prefix="/v2", redirect_slashes=True)
 
 UI_COOKIE = "vk_ui"
 UI_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
+_COMPLAINTS_SEEN: dict[int, float] = {}
 
 
 def _render_v2(request: Request, template: str, **context) -> HTMLResponse:
@@ -25,7 +29,7 @@ def _render_v2(request: Request, template: str, **context) -> HTMLResponse:
 
 
 @router.get("/switch")
-async def switch_to_v2(request: Request):
+def switch_to_v2(request: Request):
     """Open the mobile v2 home screen."""
     response = RedirectResponse("/v2/", status_code=303)
     response.set_cookie(
@@ -35,7 +39,7 @@ async def switch_to_v2(request: Request):
 
 
 @router.get("/classic")
-async def switch_to_classic(request: Request):
+def switch_to_classic(request: Request):
     """Return to classic desktop UI."""
     response = RedirectResponse("/", status_code=303)
     response.delete_cookie(UI_COOKIE, path="/")
@@ -44,19 +48,25 @@ async def switch_to_classic(request: Request):
 
 
 @router.get("/", response_class=HTMLResponse)
-async def v2_home(request: Request):
+def v2_home(request: Request):
     fixed = auth.agent_provider_scope(request.state.agent)
     collector_id = auth.collector_id_for(request.state.agent)
     with connection() as conn:
         stats = repo.dashboard_stats(
             conn, agent_scope=fixed or "", collector_id=collector_id
         )
+        due_scale = auth.showcase_due_scale(conn, request.state.agent)
+        if due_scale < 1:
+            stats = auth.apply_showcase_dues(stats, due_scale)
         collector_stats = (
             repo.agent_collection_stats(conn, collector_id) if collector_id else None
         )
-        advance_rows = repo.advance_paid_expired(
+        advance_paid = repo.advance_paid_expired_stats(
             conn, provider=fixed or "", hide_owner=bool(collector_id)
         )
+        from ..advance_auto_renew import advance_auto_renew_stats
+
+        advance_auto = advance_auto_renew_stats(conn)
         expired_all = repo.expiry_window_stats(
             conn, when="all", provider=fixed or "", collector_id=collector_id
         )
@@ -65,14 +75,28 @@ async def v2_home(request: Request):
         if is_owner:
             since, until = repo.followup_period_bounds("month")
             free_month = len(repo.free_renewals(conn, since=since, until=until))
+        complaint_stats = repo.complaint_home_stats(conn, request.state.agent)
+        wa_confirms = 0
+        if is_owner:
+            from ..whatsapp_notify import pending_wa_confirm_count
+
+            wa_confirms = pending_wa_confirm_count(conn)
     stats = dict(stats)
-    stats["advance_paid"] = {
-        "connections": len(advance_rows),
-        "customers": len({int(r["customer_id"]) for r in advance_rows}),
-    }
+    stats["advance_paid"] = advance_paid
+    stats["advance_auto"] = advance_auto
     stats["expired_all"] = expired_all
     stats["show_free_renewals"] = is_owner
     stats["free_renewals_month"] = free_month
+    stats["complaints"] = complaint_stats
+    stats["wa_confirms"] = wa_confirms
+    if is_owner and (request.state.agent or {}).get("id"):
+        aid = int(request.state.agent["id"])
+        last = _COMPLAINTS_SEEN.get(aid, 0)
+        now = time.monotonic()
+        if now - last > 45:
+            _COMPLAINTS_SEEN[aid] = now
+            with transaction() as write:
+                repo.mark_complaints_seen(write, aid)
 
     return _render_v2(
         request,
@@ -85,7 +109,7 @@ async def v2_home(request: Request):
 
 
 @router.get("/customers", response_class=HTMLResponse)
-async def v2_customers(request: Request):
+def v2_customers(request: Request):
     if not (
         auth.can(request.state.agent, "customers_view")
         or auth.can(request.state.agent, "payments")
@@ -114,9 +138,23 @@ async def v2_customers(request: Request):
             railtel_account=railtel_account,
             page=int(params.get("page", 1) or 1),
             agent_scope=auth.agent_provider_scope(request.state.agent) or "",
+            collector_id=auth.area_limit_id(request.state.agent),
             hide_owner=bool(auth.collector_id_for(request.state.agent)),
         )
+        due_scale = auth.showcase_due_scale(conn, request.state.agent)
+        if due_scale < 1:
+            scaled_rows = []
+            for row in result["rows"]:
+                item = dict(row)
+                item["outstanding_paise"] = auth.scale_due_paise(
+                    item.get("outstanding_paise"), due_scale
+                )
+                scaled_rows.append(item)
+            result = {**result, "rows": scaled_rows}
         areas = repo.list_area_options(conn)
+        if auth.area_limit_id(request.state.agent):
+            allowed = {a.lower() for a in repo.list_agent_areas(conn, int(request.state.agent["id"]))}
+            areas = [a for a in areas if a.lower() in allowed]
 
     filter_q = _list_qs(q=q, provider=provider, status=status, area=area, railtel_account=railtel_account)
     dealer_filter_q = _list_qs(q=q, provider=provider, status=status, area=area)
@@ -149,13 +187,70 @@ async def v2_customers(request: Request):
     )
 
 
+@router.get("/collect-cash", response_class=HTMLResponse)
+def v2_collect_cash(request: Request):
+    blocked = _forbid_settlement(request)
+    if blocked:
+        return blocked
+    today_s = today().strftime("%Y-%m-%d")
+    return _render_v2(
+        request,
+        "collect_cash.html",
+        settled_on=today_s,
+        period_from=today_s,
+        period_to=today_s,
+        selected_agent_id=int((request.state.agent or {}).get("id") or 0),
+    )
+
+
+@router.post("/collect-cash")
+async def v2_collect_cash_save(request: Request):
+    blocked = _forbid_settlement(request)
+    if blocked:
+        return blocked
+    viewer = request.state.agent or {}
+    form = await request.form()
+    try:
+        payload = settlements.parse_form(form)
+    except settlements.SettlementError as exc:
+        return _redirect("/v2/collect-cash", flash=str(exc), level="err")
+    agent_id = _settlement_agent_id(request, str(form.get("agent_id") or ""))
+    if not agent_id or not field.can_see_agent(viewer, agent_id):
+        return auth.redirect_forbidden("You can only record your own cash collection.")
+    actor = viewer.get("name") or ""
+    lines = payload.get("lines") or []
+    cash_lines = [ln for ln in lines if ln.get("kind") == settlements.LINE_CUSTOMER_CASH]
+    if not cash_lines:
+        return _redirect("/v2/collect-cash", flash="Search and pick the customer, then enter the amount.", level="err")
+    try:
+        with transaction() as conn:
+            sid = settlements.save(conn, agent_id=agent_id, payload=payload, actor=actor)
+            log_activity(
+                conn,
+                "agent_settlement",
+                f"{actor} recorded cash collect #{sid}",
+                actor=actor,
+                meta_json=json.dumps({"settlement_id": sid, "agent_id": agent_id, "cash": True}),
+            )
+    except settlements.SettlementError as exc:
+        return _redirect("/v2/collect-cash", flash=str(exc), level="err")
+    first = cash_lines[0]
+    amount = fmt_rupees(int(first.get("amount_paise") or 0))
+    name = first.get("customer_name") or "customer"
+    extra = f" and {len(cash_lines) - 1} more" if len(cash_lines) > 1 else ""
+    return _redirect(
+        "/v2/collect-cash",
+        flash=f"Recorded ₹{amount} from {name}{extra}.",
+    )
+
+
 @router.get("/menu", response_class=HTMLResponse)
-async def v2_menu(request: Request):
+def v2_menu(request: Request):
     return _render_v2(request, "menu.html")
 
 
 @router.get("/pay-qr", response_class=HTMLResponse)
-async def v2_pay_qr(request: Request):
+def v2_pay_qr(request: Request):
     if not auth.can(request.state.agent, "payments"):
         return auth.redirect_forbidden("Payments access is required for Pay QR.")
     ctx = pay_admin_context(request)
@@ -168,7 +263,7 @@ async def v2_pay_qr(request: Request):
 
 
 @router.get("/expired-yesterday", response_class=HTMLResponse)
-async def v2_expired_yesterday(request: Request):
+def v2_expired_yesterday(request: Request):
     provider = (request.query_params.get("provider") or "").strip().lower()
     target = "/v2/expiring-today?when=1d"
     if provider and provider in PROVIDERS:
@@ -177,7 +272,7 @@ async def v2_expired_yesterday(request: Request):
 
 
 @router.get("/expiring-today", response_class=HTMLResponse)
-async def v2_expiring_today(request: Request):
+def v2_expiring_today(request: Request):
     if not (
         auth.can(request.state.agent, "customers_view")
         or auth.can(request.state.agent, "payments")
@@ -257,7 +352,7 @@ async def v2_expiring_today(request: Request):
 
 
 @router.get("/api/expiry-verification")
-async def v2_expiry_verification_api(request: Request):
+def v2_expiry_verification_api(request: Request):
     """Poll verification badges on expired lists without reloading the page."""
     if not auth.is_authenticated(request):
         return JSONResponse({"ok": False, "error": "not signed in"}, status_code=401)
@@ -279,7 +374,7 @@ async def v2_expiry_verification_api(request: Request):
 
 
 @router.get("/unpaid-renewals", response_class=HTMLResponse)
-async def v2_unpaid_renewals(request: Request):
+def v2_unpaid_renewals(request: Request):
     if not (
         auth.can(request.state.agent, "payments")
         or auth.can(request.state.agent, "customers_view")
@@ -333,7 +428,7 @@ async def v2_unpaid_renewals(request: Request):
 
 
 @router.get("/advance-paid", response_class=HTMLResponse)
-async def v2_advance_paid(request: Request):
+def v2_advance_paid(request: Request):
     if not (
         auth.can(request.state.agent, "customers_view")
         or auth.can(request.state.agent, "payments")
@@ -350,8 +445,61 @@ async def v2_advance_paid(request: Request):
     return _render_v2(request, "advance_paid.html", rows=rows)
 
 
+@router.get("/advance-renewals", response_class=HTMLResponse)
+def v2_advance_renewals(request: Request):
+    """Advance-paid Hathway auto-renews: done, failed, in flight, waiting."""
+    if not (
+        auth.can(request.state.agent, "customers_view")
+        or auth.can(request.state.agent, "payments")
+        or auth.can(request.state.agent, "portal_actions")
+    ):
+        return RedirectResponse("/v2/", status_code=303)
+    period = (request.query_params.get("period") or "month").strip().lower()
+    if period not in ("today", "month", "last", "all"):
+        period = "month"
+    from ..advance_auto_renew import (
+        advance_auto_renew_stats,
+        eligible_advance_renewals,
+        list_advance_auto_renewals,
+        run_once,
+    )
+
+    if period == "today":
+        from ..money import today as _today
+
+        day = _today().strftime("%Y-%m-%d")
+        since, until = day, day
+    elif period == "all":
+        since, until = "", ""
+    else:
+        since, until = repo.followup_period_bounds(
+            "last" if period == "last" else "month"
+        )
+
+    # Manual refresh for admins / portal agents.
+    if request.query_params.get("run") == "1" and (
+        auth.can(request.state.agent, "portal_actions")
+        or (request.state.agent or {}).get("role") == "admin"
+    ):
+        run_once()
+        return RedirectResponse("/v2/advance-renewals?period=" + period, status_code=303)
+
+    with connection() as conn:
+        jobs = list_advance_auto_renewals(conn, since=since, until=until)
+        pending = eligible_advance_renewals(conn, limit=200)
+        stats = advance_auto_renew_stats(conn)
+    return _render_v2(
+        request,
+        "advance_renewals.html",
+        jobs=jobs,
+        pending=pending,
+        stats=stats,
+        period=period,
+    )
+
+
 @router.get("/free-renewals", response_class=HTMLResponse)
-async def v2_free_renewals(request: Request):
+def v2_free_renewals(request: Request):
     agent = request.state.agent or {}
     if agent.get("role") != "admin":
         return RedirectResponse("/v2/", status_code=303)
@@ -380,7 +528,7 @@ def _railtel_online_job_row(conn, job_id: int | None = None):
 
 
 @router.get("/railtel-online", response_class=HTMLResponse)
-async def v2_railtel_online(request: Request):
+def v2_railtel_online(request: Request):
     if not auth.can(request.state.agent, "providers"):
         return RedirectResponse("/v2/", status_code=303)
     if auth.agent_provider_scope(request.state.agent) == "hathway":
@@ -415,7 +563,7 @@ async def v2_railtel_online(request: Request):
 
 
 @router.post("/railtel-online/refresh")
-async def v2_railtel_online_refresh(request: Request):
+def v2_railtel_online_refresh(request: Request):
     if not auth.can(request.state.agent, "providers"):
         return RedirectResponse("/v2/", status_code=303)
     if auth.agent_provider_scope(request.state.agent) == "hathway":
@@ -434,12 +582,12 @@ async def v2_railtel_online_refresh(request: Request):
 
 
 @router.get("/railtel-check", response_class=HTMLResponse)
-async def v2_railtel_check(request: Request):
+def v2_railtel_check(request: Request):
     return _render_v2(request, "railtel_check.html", **railtel_check_context(request))
 
 
 @router.get("/api/railtel-online")
-async def v2_railtel_online_api(request: Request):
+def v2_railtel_online_api(request: Request):
     if not auth.is_authenticated(request):
         return JSONResponse({"ok": False, "error": "not signed in"}, status_code=401)
     if not auth.can(request.state.agent, "providers"):
@@ -480,3 +628,122 @@ async def v2_railtel_online_api(request: Request):
         ],
     }
     return JSONResponse(payload)
+
+
+def _require_admin_wa(request: Request):
+    if not auth.is_admin(request.state.agent):
+        return RedirectResponse("/v2/", status_code=303)
+    if not auth.can(request.state.agent, "customer_whatsapp"):
+        return _redirect("/v2/", flash="You cannot send WhatsApp to customers.", level="err")
+    return None
+
+
+@router.get("/wa-confirmations", response_class=HTMLResponse)
+def v2_wa_confirmations(request: Request):
+    blocked = _require_admin_wa(request)
+    if blocked:
+        return blocked
+    from ..messaging import renewed_whatsapp_url
+    from ..whatsapp_notify import list_pending_wa_confirms
+
+    with connection() as conn:
+        rows = list_pending_wa_confirms(conn)
+    for row in rows:
+        row["wa_url"] = renewed_whatsapp_url(
+            row.get("customer_name"),
+            row.get("phone"),
+            row.get("provider"),
+            providers_csv=row.get("providers"),
+        ) or ""
+    return _render_v2(request, "wa_confirmations.html", rows=rows)
+
+
+@router.post("/wa-confirmations/{item_id}/phone")
+def v2_wa_confirm_phone(request: Request, item_id: int):
+    blocked = _require_admin_wa(request)
+    if blocked:
+        return blocked
+    from ..messaging import renewed_whatsapp_url
+    from ..whatsapp_notify import get_pending_wa_confirm, mark_wa_confirm
+
+    with transaction() as conn:
+        item = get_pending_wa_confirm(conn, item_id)
+        if item is None:
+            return _redirect(
+                "/v2/wa-confirmations",
+                flash="That confirmation is no longer pending.",
+                level="err",
+            )
+        wa = renewed_whatsapp_url(
+            item.get("customer_name"),
+            item.get("phone"),
+            item.get("provider"),
+            providers_csv=item.get("providers"),
+        )
+        if not wa:
+            return _redirect(
+                "/v2/wa-confirmations",
+                flash=f"No phone on {item.get('customer_name') or 'this customer'}.",
+                level="err",
+            )
+        mark_wa_confirm(conn, item_id, "phone")
+    from ..db import is_fetch_request
+
+    if is_fetch_request():
+        return JSONResponse({"ok": True})
+    return RedirectResponse(wa, status_code=303)
+
+
+@router.post("/wa-confirmations/{item_id}/office")
+def v2_wa_confirm_office(request: Request, item_id: int):
+    blocked = _require_admin_wa(request)
+    if blocked:
+        return blocked
+    from ..whatsapp_notify import get_pending_wa_confirm, mark_wa_confirm, queue_customer_message
+
+    agent = request.state.agent or {}
+    with transaction() as conn:
+        item = get_pending_wa_confirm(conn, item_id)
+        if item is None:
+            return _redirect(
+                "/v2/wa-confirmations",
+                flash="That confirmation is no longer pending.",
+                level="err",
+            )
+    reason = queue_customer_message(
+        customer_id=int(item["customer_id"]),
+        kind="renewed",
+        connection_id=int(item["connection_id"]) if item.get("connection_id") else None,
+        provider=item.get("provider") or None,
+        agent_id=int(agent["id"]) if agent.get("id") else None,
+    )
+    if reason:
+        return _redirect(
+            "/v2/wa-confirmations",
+            flash=f"Office WhatsApp not sent: {reason}",
+            level="err",
+        )
+    with transaction() as conn:
+        mark_wa_confirm(conn, item_id, "office")
+    return _redirect(
+        "/v2/wa-confirmations",
+        flash=f"Renewal confirmation is being sent to {item.get('customer_name')} from the office WhatsApp.",
+    )
+
+
+@router.post("/wa-confirmations/{item_id}/skip")
+def v2_wa_confirm_skip(request: Request, item_id: int):
+    blocked = _require_admin_wa(request)
+    if blocked:
+        return blocked
+    from ..whatsapp_notify import mark_wa_confirm
+
+    with transaction() as conn:
+        ok = mark_wa_confirm(conn, item_id, "skipped")
+    if not ok:
+        return _redirect(
+            "/v2/wa-confirmations",
+            flash="That confirmation is no longer pending.",
+            level="err",
+        )
+    return _redirect("/v2/wa-confirmations", flash="Skipped — no WhatsApp sent.")

@@ -1,6 +1,7 @@
 """FastAPI application for VK Platform."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -16,9 +17,11 @@ from .config import APP_DIR, DEMO_PORT, is_demo_instance, settings
 from .db import init_db
 from .messaging import (
     balance_reminder_whatsapp_url,
+    complaint_duration_text,
     expired_whatsapp_url,
     expiring_tonight_whatsapp_url,
     invoice_whatsapp_url,
+    line_help_whatsapp_url,
     payment_received_whatsapp_url,
     renew_followup_whatsapp_url,
     renewed_whatsapp_url,
@@ -33,6 +36,7 @@ from .money import (
     fmt_relative,
     fmt_rupees,
     from_paise,
+    now_iso,
     rupees_in_words,
     today as calendar_today,
     whole_rupees,
@@ -55,6 +59,7 @@ templates.env.filters["nice_date"] = fmt_date_display
 templates.env.filters["date_input"] = fmt_date_input
 templates.env.filters["nice_datetime"] = fmt_datetime_human
 templates.env.filters["relative_time"] = fmt_relative
+templates.env.filters["time_since"] = lambda at: complaint_duration_text(at, now_iso())
 templates.env.filters["days_until"] = days_until
 templates.env.filters["receipt_datetime"] = fmt_receipt_datetime
 templates.env.filters["rupees_words"] = rupees_in_words
@@ -63,10 +68,12 @@ from .upstream.providers import provider_label, providers_csv_label
 
 templates.env.filters["provider_label"] = provider_label
 templates.env.filters["providers_csv_label"] = providers_csv_label
-def _whatsapp_expired_filter(name, phone, provider=None, providers_csv=None):
+def _whatsapp_expired_filter(name, phone, provider=None, providers_csv=None, expiry=None):
     """Jinja filter — never raises; expired list pages depend on this."""
     try:
-        return expired_whatsapp_url(name, phone, provider, providers_csv=providers_csv)
+        return expired_whatsapp_url(
+            name, phone, provider, providers_csv=providers_csv, expiry=expiry
+        )
     except Exception:
         log.exception("WhatsApp compose link failed for %r", name)
         return None
@@ -76,10 +83,12 @@ templates.env.filters["whatsapp_expired"] = _whatsapp_expired_filter
 templates.env.globals["whatsapp_expired_url"] = _whatsapp_expired_filter
 
 
-def _whatsapp_expiring_tonight_filter(name, phone, provider=None, providers_csv=None):
+def _whatsapp_expiring_tonight_filter(
+    name, phone, provider=None, providers_csv=None, expiry=None
+):
     try:
         return expiring_tonight_whatsapp_url(
-            name, phone, provider, providers_csv=providers_csv
+            name, phone, provider, providers_csv=providers_csv, expiry=expiry
         )
     except Exception:
         log.exception("WhatsApp expiring-tonight link failed for %r", name)
@@ -133,6 +142,17 @@ templates.env.globals["balance_reminder_whatsapp_url"] = _whatsapp_balance_filte
 templates.env.globals["payment_received_whatsapp_url"] = _whatsapp_payment_filter
 templates.env.globals["renewed_whatsapp_url"] = _whatsapp_renewed_filter
 templates.env.globals["wa_auto_send"] = settings.whatsapp_web_auto_send
+
+
+def _whatsapp_line_help_filter(name, phone):
+    try:
+        return line_help_whatsapp_url(name, phone)
+    except Exception:
+        log.exception("WhatsApp line-help link failed for %r", name)
+        return None
+
+
+templates.env.globals["whatsapp_line_help_url"] = _whatsapp_line_help_filter
 
 
 def _whatsapp_invoice_filter(name, phone, invoice_no, download_url, provider="railtel"):
@@ -273,6 +293,9 @@ async def lifespan(app: FastAPI):
     cancelled_auto = cancel_auto_expired_jobs()
     if cancelled_auto:
         log.info("Cancelled %s auto expired-status job(s)", cancelled_auto)
+    from .advance_auto_renew import start_scheduler as start_advance_auto_renew
+
+    start_advance_auto_renew()
     if settings.whatsapp_web_auto_send:
         import threading
 
@@ -288,6 +311,12 @@ async def lifespan(app: FastAPI):
         threading.Thread(
             target=_warm_whatsapp, name="whatsapp-warmup", daemon=True
         ).start()
+        from .service_notices import resume_pending
+
+        try:
+            resume_pending()
+        except Exception as exc:
+            log.warning("Area notice resume skipped: %s", exc)
     log.info(
         "VK Platform ready — db=%s upstream_mode=%s", settings.db_path, settings.upstream_mode
     )
@@ -295,8 +324,10 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         from .expired_status_schedule import stop_expired_status_scheduler
+        from .advance_auto_renew import stop_scheduler as stop_advance_auto_renew
 
         stop_expired_status_scheduler()
+        stop_advance_auto_renew()
         job_queue.stop_worker()
         if settings.whatsapp_web_auto_send:
             from .whatsapp_send import close_whatsapp_session
@@ -307,12 +338,54 @@ async def lifespan(app: FastAPI):
 _DUTY_FREE_PATHS = ("/field/duty", "/field/ping", "/logout", "/login", "/railtel-check/refresh", "/stbs/lookup")
 
 
+def _bind_session(request: Request):
+    """Load the signed-in agent. Runs off the event loop so sqlite cannot 502 Cloudflare."""
+    request.state.agent = None
+    if auth.is_public_path(request.url.path):
+        return None
+    agent_id = auth.read_token(request.cookies.get(auth.COOKIE_NAME))
+    if agent_id is not None:
+        from . import field as field_mod
+
+        cached = auth.cached_agent(agent_id)
+        needs_db = (
+            cached is None
+            or auth.seen_touch_due(agent_id)
+            or field_mod.idle_sweep_due()
+            or field_mod.duty_needs_expire(cached)
+        )
+        if not needs_db:
+            request.state.agent = cached
+        else:
+            from .db import connection as db_connection
+
+            with db_connection() as conn:
+                request.state.agent = auth.load_agent(conn, agent_id)
+                if request.state.agent is not None:
+                    request.state.agent = field_mod.expire_stale_duty(
+                        conn, request.state.agent
+                    )
+                    field_mod.maybe_expire_idle_duties(conn)
+                    path = request.url.path or ""
+                    if not path.startswith("/field/ping"):
+                        auth.touch_agent_seen(conn, agent_id)
+                    auth.remember_agent(request.state.agent)
+    if request.state.agent is None:
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": "Not authenticated"}, status_code=401)
+        return auth.redirect_to_login(request)
+    needed = auth.path_permission(request.url.path)
+    if needed and not auth.can(request.state.agent, needed):
+        return auth.redirect_forbidden()
+    return _field_duty_block(request)
+
+
 def _field_duty_block(request: Request):
     """Field agents may only browse until they turn on Field login."""
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
     path = request.url.path or ""
-    if path.startswith(_DUTY_FREE_PATHS):
+    if path.startswith(_DUTY_FREE_PATHS) or path.endswith("/line-help"):
         return None
     from . import field as field_mod
 
@@ -339,42 +412,36 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def require_login(request: Request, call_next):
-        from .db import set_current_agent
+        from .db import set_current_agent, set_fetch_request
 
         request.state.agent = None
         set_current_agent(None)
-        if not auth.is_public_path(request.url.path):
-            agent_id = auth.read_token(request.cookies.get(auth.COOKIE_NAME))
-            if agent_id is not None:
-                from .db import connection as db_connection
+        set_fetch_request(request.headers.get("x-requested-with", "").lower() == "fetch")
+        if auth.is_public_path(request.url.path):
+            try:
+                return await call_next(request)
+            finally:
+                set_fetch_request(False)
+        early = await asyncio.to_thread(_bind_session, request)
+        if early is not None:
+            set_fetch_request(False)
+            return early
+        agent = getattr(request.state, "agent", None)
+        if agent and agent.get("id"):
+            set_current_agent(int(agent["id"]))
+        try:
+            return await call_next(request)
+        finally:
+            set_current_agent(None)
+            set_fetch_request(False)
 
-                with db_connection() as conn:
-                    request.state.agent = auth.load_agent(conn, agent_id)
-                    if request.state.agent is not None:
-                        from . import field as field_mod
-
-                        request.state.agent = field_mod.expire_stale_duty(
-                            conn, request.state.agent
-                        )
-                        path = request.url.path or ""
-                        if not path.startswith("/field/ping"):
-                            auth.touch_agent_seen(conn, agent_id)
-            if request.state.agent is None:
-                if request.url.path.startswith("/api/"):
-                    return JSONResponse({"detail": "Not authenticated"}, status_code=401)
-                return auth.redirect_to_login(request)
-            needed = auth.path_permission(request.url.path)
-            if needed and not auth.can(request.state.agent, needed):
-                return auth.redirect_forbidden()
-            blocked = _field_duty_block(request)
-            if blocked is not None:
-                return blocked
-            set_current_agent(int(request.state.agent["id"]))
-        return await call_next(request)
-
-    from .routes import api, pages, pages_v2, pay_portal  # imported here so templates are configured first
+    from .routes import api, hathway_net, line_help, lines, pages, pages_v2, pay_portal, rating  # imported here so templates are configured first
 
     app.include_router(pages.router)
+    app.include_router(line_help.router)
+    app.include_router(lines.router)
+    app.include_router(hathway_net.router)
+    app.include_router(rating.router)
     app.include_router(pages_v2.router)
     app.include_router(pay_portal.router)
     app.include_router(api.router)

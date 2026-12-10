@@ -70,7 +70,7 @@ def pay_admin_context(request: Request) -> dict:
 
 
 @router.get("/pay", response_class=HTMLResponse)
-async def pay_home(request: Request):
+def pay_home(request: Request):
     mode = (request.query_params.get("mode") or "mobile").strip().lower()
     if mode not in {"mobile", "stb"}:
         mode = "mobile"
@@ -90,7 +90,7 @@ async def pay_home(request: Request):
 
 
 @router.post("/pay/lookup")
-async def pay_lookup(
+def pay_lookup(
     request: Request,
     lookup: str = Form("mobile"),
     phone: str = Form(""),
@@ -183,7 +183,7 @@ async def pay_lookup(
 
 
 @router.get("/pay/account/{customer_id}", response_class=HTMLResponse)
-async def pay_account(request: Request, customer_id: int):
+def pay_account(request: Request, customer_id: int):
     raw_c = (request.query_params.get("c") or "").strip()
     focus_id = int(raw_c) if raw_c.isdigit() else None
     with connection() as conn:
@@ -206,7 +206,7 @@ async def pay_account(request: Request, customer_id: int):
 
 
 @router.post("/pay/account/{customer_id}/start")
-async def pay_start(
+def pay_start(
     request: Request,
     customer_id: int,
     connection_id: str = Form(""),
@@ -264,7 +264,7 @@ async def pay_start(
 
 
 @router.get("/pay/i/{token}", response_class=HTMLResponse)
-async def pay_intent_page(request: Request, token: str):
+def pay_intent_page(request: Request, token: str):
     with connection() as conn:
         intent = public_pay.get_intent_by_token(conn, token)
         if intent is None:
@@ -290,7 +290,7 @@ async def pay_intent_page(request: Request, token: str):
 
 
 @router.post("/pay/i/{token}/done")
-async def pay_intent_marked(request: Request, token: str):
+def pay_intent_marked(request: Request, token: str):
     with transaction() as conn:
         intent = public_pay.get_intent_by_token(conn, token)
         if intent is None:
@@ -308,7 +308,7 @@ async def pay_intent_marked(request: Request, token: str):
 
 
 @router.get("/pay/qr", response_class=HTMLResponse)
-async def pay_qr_staff_mobile(request: Request):
+def pay_qr_staff_mobile(request: Request):
     """Staff mobile Pay QR screen (same content as /v2/pay-qr). Requires login."""
     if not auth.can(request.state.agent, "payments"):
         return auth.redirect_forbidden()
@@ -317,7 +317,7 @@ async def pay_qr_staff_mobile(request: Request):
 
 
 @router.get("/pay/admin", response_class=HTMLResponse)
-async def pay_admin(request: Request):
+def pay_admin(request: Request):
     if not auth.can(request.state.agent, "payments"):
         return auth.redirect_forbidden()
     ctx = pay_admin_context(request)
@@ -330,7 +330,7 @@ async def pay_admin(request: Request):
 
 
 @router.post("/pay/admin/settings")
-async def pay_admin_settings(
+def pay_admin_settings(
     request: Request,
     upi_vpa: str = Form(""),
     upi_payee: str = Form(""),
@@ -359,7 +359,7 @@ async def pay_admin_settings(
 
 
 @router.post("/pay/admin/intents/{intent_id}/confirm")
-async def pay_admin_confirm(
+def pay_admin_confirm(
     request: Request,
     intent_id: int,
     queue_renew: str = Form(""),
@@ -393,7 +393,7 @@ async def pay_admin_confirm(
 
 
 @router.post("/pay/admin/intents/{intent_id}/cancel")
-async def pay_admin_cancel(request: Request, intent_id: int, next: str = Form("")):
+def pay_admin_cancel(request: Request, intent_id: int, next: str = Form("")):
     if not auth.can(request.state.agent, "payments"):
         return auth.redirect_forbidden()
     with transaction() as conn:
@@ -406,7 +406,7 @@ async def pay_admin_cancel(request: Request, intent_id: int, next: str = Form(""
 
 
 @router.post("/customers/{customer_id}/pay-intents/{intent_id}/confirm")
-async def customer_pay_intent_confirm(
+def customer_pay_intent_confirm(
     request: Request,
     customer_id: int,
     intent_id: int,

@@ -637,7 +637,7 @@ def apply_bix_hathway_plan_amounts(
                 amount_paise=amount,
                 validity_days=30,
                 details="Synced from Bix plan amount (household)",
-                bundle="",
+                bundle=(prev or {}).get("bundle") or "hathway",
             )
 
         updated += 1

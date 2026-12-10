@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% set active = "customers" %}
+{% block title %}Prepare invoice · {{ estimate.customer_name }}{% endblock %}
+
+{% block content %}
+<style>
+  .est-ask { max-width: 640px; }
+  .est-ask h1 { margin: 0 0 6px; }
+  .est-kv { width: 100%; border-collapse: collapse; margin: 16px 0 20px; }
+  .est-kv th { text-align: left; font-weight: 500; color: var(--muted); width: 38%; padding: 8px 10px 8px 0; vertical-align: top; }
+  .est-kv td { padding: 8px 0; font-weight: 600; }
+  .est-bank, .est-kind { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 18px; }
+  .est-bank label, .est-kind label {
+    display: flex; gap: 10px; align-items: flex-start;
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; cursor: pointer;
+  }
+  .est-bank label:has(input:checked),
+  .est-kind label:has(input:checked) { border-color: #1d4ed8; background: #eff6ff; }
+  .est-bank-title { font-weight: 650; }
+  .est-kind { flex-direction: row; flex-wrap: wrap; }
+  .est-kind label { flex: 1; min-width: 220px; }
+</style>
+
+<div class="page-head">
+  <div>
+    <a href="/customers/{{ estimate.customer_id }}">{% if ui_v2 %}← Customer{% else %}← {{ estimate.customer_name }}{% endif %}</a>
+    <h1>Prepare invoice / bill</h1>
+    <div class="subtle">Billed copy for this customer. Use Estimate only if they asked for a quote instead of a bill.</div>
+  </div>
+</div>
+
+<div class="card est-ask">
+  <table class="est-kv">
+    <tr><th>Customer</th><td>{{ estimate.customer_name }}</td></tr>
+    <tr><th>Address</th><td>{% for line in estimate.address_lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+    <tr><th>Month needed</th><td>{{ estimate.month_label }}</td></tr>
+    <tr><th>This month</th><td>{{ estimate.this_month_amount or estimate.total_amount }}</td></tr>
+    {% if estimate.show_unpaid_option %}
+    <tr><th>Unpaid bills</th><td>{{ estimate.unpaid_month_labels }} · {{ estimate.arrears_total }}</td></tr>
+    {% endif %}
+    {% if estimate.show_outstanding_option %}
+    <tr><th>Outstanding</th><td>{{ estimate.old_balance_label }} {{ estimate.old_balance }} · total {{ estimate.outstanding_total }}</td></tr>
+    {% endif %}
+    <tr><th>Plan</th><td>{{ estimate.plan_name }}</td></tr>
+    <tr><th>Connection / Service</th><td>{{ estimate.service_label }}</td></tr>
+  </table>
+
+  <form method="get" action="/customers/{{ estimate.customer_id }}/estimate/print">
+    <p style="margin:0 0 8px;font-weight:650">Document</p>
+    <div class="est-kind">
+      <label>
+        <input type="radio" name="kind" value="invoice" checked>
+        <span>
+          <span class="est-bank-title">Invoice / Bill</span>
+          <div class="subtle">Billed copy for an existing customer.</div>
+        </span>
+      </label>
+      <label>
+        <input type="radio" name="kind" value="estimate">
+        <span>
+          <span class="est-bank-title">Estimate</span>
+          <div class="subtle">Only if this customer asked for a quote.</div>
+        </span>
+      </label>
+    </div>
+
+    <p style="margin:0 0 8px;font-weight:650">Date on the document</p>
+    <div class="est-kind">
+      <label>
+        <input type="radio" name="date" value="today" checked>
+        <span>
+          <span class="est-bank-title">Today — {{ estimate.today_label }}</span>
+          <div class="subtle">Use today’s date on the invoice.</div>
+        </span>
+      </label>
+      <label>
+        <input type="radio" name="date" value="billed">
+        <span>
+          <span class="est-bank-title">Billed / renewal date — {{ estimate.billed_label }}</span>
+          <div class="subtle">Renewal date for {{ estimate.month_label }}.</div>
+        </span>
+      </label>
+    </div>
+
+    {% if estimate.show_unpaid_option or estimate.show_outstanding_option %}
+    <p style="margin:0 0 8px;font-weight:650">What to bill</p>
+    <div class="est-kind">
+      <label>
+        <input type="radio" name="scope" value="month" checked>
+        <span>
+          <span class="est-bank-title">This month — {{ estimate.month_label }}</span>
+          <div class="subtle">{{ estimate.this_month_amount }} only.</div>
+        </span>
+      </label>
+      {% if estimate.show_unpaid_option %}
+      <label>
+        <input type="radio" name="scope" value="unpaid">
+        <span>
+          <span class="est-bank-title">Unpaid bills — {{ estimate.unpaid_count }} months</span>
+          <div class="subtle">{{ estimate.unpaid_month_labels }}. Total {{ estimate.arrears_total }}.</div>
+        </span>
+      </label>
+      {% endif %}
+      {% if estimate.show_outstanding_option %}
+      <label>
+        <input type="radio" name="scope" value="outstanding">
+        <span>
+          <span class="est-bank-title">Total outstanding — {{ estimate.outstanding_total }}</span>
+          <div class="subtle">{{ estimate.old_balance_label }} {{ estimate.old_balance }}{% if estimate.unpaid_month_labels %} · {{ estimate.unpaid_month_labels }}{% endif %}.</div>
+        </span>
+      </label>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% include "_estimate_extras.html" %}
+
+    <p style="margin:18px 0 8px;font-weight:650">How should they pay?</p>
+    <div class="est-bank">
+      <label>
+        <input type="radio" name="bank" value="1" required>
+        <span>
+          <span class="est-bank-title">Shimsha account — no QR</span>
+          <div class="subtle">Name: {{ estimate.bank_name }} · A/c {{ estimate.bank_account }} · IFSC {{ estimate.bank_ifsc }}</div>
+        </span>
+      </label>
+      <label>
+        <input type="radio" name="bank" value="0">
+        <span>
+          <span class="est-bank-title">PhonePe QR — no account number</span>
+          <div class="subtle">UPI ID: {{ estimate.upi_id }} · {{ estimate.upi_name }}</div>
+        </span>
+      </label>
+    </div>
+    <button class="btn btn-primary" type="submit">Open document</button>
+  </form>
+</div>
+{% endblock %}

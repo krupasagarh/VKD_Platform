@@ -1,0 +1,60 @@
+{% extends "pay/base.html" %}
+{% block title %}Rate our service{% endblock %}
+
+{% block head_extra %}
+<style>
+  .rate-stars { display: flex; flex-direction: row-reverse; justify-content: center; gap: 6px; margin: 18px 0 6px; }
+  .rate-stars input { position: absolute; opacity: 0; pointer-events: none; }
+  .rate-stars label { font-size: 44px; line-height: 1; color: #d4d4d8; cursor: pointer; transition: transform .1s; }
+  .rate-stars label:active { transform: scale(1.15); }
+  .rate-stars input:checked ~ label, .rate-stars label:hover, .rate-stars label:hover ~ label { color: #f5b301; }
+  .rate-word { text-align: center; min-height: 20px; font-weight: 600; }
+  .rate-comment { width: 100%; box-sizing: border-box; min-height: 80px; margin-top: 12px; padding: 10px;
+    border-radius: 10px; border: 1px solid #d4d4d8; font: inherit; }
+  .rate-done-stars { font-size: 34px; color: #f5b301; letter-spacing: 4px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<section class="pay-card pay-card-hero">
+  {% if not c %}
+    <h1>Link not found</h1>
+    <p class="pay-lead">This rating link is not valid.</p>
+  {% elif done %}
+    <div class="rate-done-stars" aria-label="{{ c.rating }} out of 5">{{ '★' * c.rating }}<span style="color:#d4d4d8">{{ '★' * (5 - c.rating) }}</span></div>
+    <h1>Thank you{% if c.customer_name %}, {{ c.customer_name.split(' ')[0] }}{% endif %}</h1>
+    <p class="pay-lead">
+      {% if just_rated %}Your rating is saved.{% else %}You have already rated this visit.{% endif %}
+      {% if c.rating <= 2 %}We are sorry it was not good — our office will call you.{% else %}It helps our team a lot.{% endif %}
+    </p>
+  {% else %}
+    <h1>How was our service?</h1>
+    <p class="pay-lead">
+      Complaint: <strong>{{ c.title }}</strong>{% if c.resolved_by %}, fixed by {{ c.resolved_by }}{% endif %}.
+    </p>
+    <form method="post" action="/rate/{{ token }}">
+      <div class="rate-stars" role="radiogroup" aria-label="Rating">
+        {% for n in [5, 4, 3, 2, 1] %}
+        <input type="radio" id="star{{ n }}" name="rating" value="{{ n }}" data-word="{{ words[n] }}">
+        <label for="star{{ n }}" title="{{ words[n] }}">★</label>
+        {% endfor %}
+      </div>
+      <div class="rate-word" id="rate-word"></div>
+      <textarea class="rate-comment" name="comment" maxlength="500" placeholder="Anything you want to tell us? (optional)"></textarea>
+      <button class="pay-btn pay-btn-primary pay-btn-wide" type="submit" style="margin-top:14px">Submit</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block footer %}{% endblock %}
+
+{% block scripts %}
+<script>
+  document.querySelectorAll('.rate-stars input').forEach(function (r) {
+    r.addEventListener('change', function () {
+      document.getElementById('rate-word').textContent = r.dataset.word;
+    });
+  });
+</script>
+{% endblock %}

@@ -80,15 +80,16 @@ TEMPLATES: list[dict] = [
     {
         "key": "expired",
         "group": "customer",
-        "label": "Renewal reminder (expired)",
-        "used_for": "Expired lists and “Renewal reminder” in the WhatsApp menu.",
+        "label": "Renewal reminder",
+        "used_for": "Expired lists and “Renewal reminder” in the WhatsApp menu — uses the real renewal date.",
         "placeholders": {
             "name": "Customer name",
             "service": "Service name",
+            "status_phrase": "e.g. expired on 15 Nov 2026 / renewal date is 25 Nov 2026",
         },
         "default": (
             "Hi {name},\n"
-            "Your {service} has expired, please call or msg for renewing the services.\n"
+            "Your {service} {status_phrase}, please call or msg for renewing the services.\n"
             + _SIGN_OFF
         ),
     },
@@ -96,16 +97,35 @@ TEMPLATES: list[dict] = [
         "key": "expiring_tonight",
         "group": "customer",
         "label": "Expiring tonight",
-        "used_for": "Expiring tonight list.",
+        "used_for": "Expiring tonight list — includes the actual renewal date.",
         "placeholders": {
             "name": "Customer name",
             "service": "Service name",
+            "expiry_date": "Renewal / expiry date, e.g. 22 Nov 2026",
         },
         "default": (
             "Hi {name},\n"
             "\n"
-            "Your {service} is expiring tonight. Please let me know for renewal on msg "
+            "Your {service} is expiring tonight ({expiry_date}). Please let me know for renewal on msg "
             "or you can call me morning.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "line_help",
+        "group": "customer",
+        "label": "Line down helper",
+        "used_for": "Send when a customer reports internet down — they tap the link and answer red light / reboot.",
+        "placeholders": {
+            "name": "Customer name",
+            "service": "Service name",
+            "help_url": "Public helper link, e.g. https://vkdigital.tipturbroadband.in/help/line",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "Internet not working? Open this link. We will check your line and raise a visit if needed.\n"
+            "{help_url}\n"
             "\n" + _SIGN_OFF
         ),
     },
@@ -170,12 +190,107 @@ TEMPLATES: list[dict] = [
             "name": "Customer name",
             "title": "Complaint title",
             "technician": "Assigned technician",
+            "raised": "When the complaint was raised, e.g. 14 Nov 2026, 9:12 AM",
         },
         "default": (
             "Hi {name},\n"
             "\n"
             "Your complaint ({title}) has been registered. "
             "Our technician {technician} has been assigned and will contact you shortly.\n"
+            "Raised on: {raised}\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "complaint_fixed_customer",
+        "group": "customer",
+        "label": "Complaint — fixed",
+        "used_for": "Tells the customer their complaint is fixed and the service is working.",
+        "placeholders": {
+            "name": "Customer name",
+            "title": "Complaint title",
+            "technician": "Who fixed it",
+            "fix": "How it was fixed",
+            "rating_link": "Link where the customer rates the service (1–5 stars)",
+            "raised": "When the complaint was raised",
+            "fixed_at": "When it was fixed",
+            "fix_time": "How long the fix took, e.g. 3 h 10 min",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "Your complaint ({title}) has been fixed by our technician {technician}. "
+            "Your service is up and working now.\n"
+            "\n"
+            "Raised on: {raised}\n"
+            "Fixed on: {fixed_at}\n"
+            "Fixed in: {fix_time}\n"
+            "\n"
+            "How did we do? Please rate us (takes 5 seconds): {rating_link}\n"
+            "\n"
+            "If you still face any issue, please reply to this message.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "outage_notice",
+        "group": "customer",
+        "label": "Area outage",
+        "used_for": "Sent to every active Hathway customer after a node when the office reports an outage.",
+        "placeholders": {
+            "name": "Customer name",
+            "area": "Area name typed by the office",
+            "reason": "Cause, e.g. Main fibre cut",
+            "eta": "Expected restore time",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "There is a cable fault in your area ({area}), so your TV service may be down.\n"
+            "Cause: {reason}\n"
+            "Our team is already working on it.\n"
+            "Expected back by: {eta}\n"
+            "\n"
+            "No need to raise a complaint — we will message you as soon as it is restored.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "maintenance_notice",
+        "group": "customer",
+        "label": "Planned maintenance",
+        "used_for": "Sent ahead of planned work on a node, to every active Hathway customer after it.",
+        "placeholders": {
+            "name": "Customer name",
+            "area": "Area name typed by the office",
+            "when": "Date and time window",
+            "reason": "What work is planned",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "We have planned maintenance on the cable network in your area ({area}).\n"
+            "When: {when}\n"
+            "Work: {reason}\n"
+            "Your TV service may be off during this time. Sorry for the trouble.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "service_restored",
+        "group": "customer",
+        "label": "Area service restored",
+        "used_for": "Sent when the office marks an outage or maintenance as finished.",
+        "placeholders": {
+            "name": "Customer name",
+            "area": "Area name typed by the office",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "The cable service in your area ({area}) is restored and working now.\n"
+            "If your TV still shows no signal, switch the set-top box off and on once. "
+            "Still a problem? Reply to this message.\n"
             "\n" + _SIGN_OFF
         ),
     },
@@ -262,12 +377,14 @@ TEMPLATES: list[dict] = [
             "customer_block": "Customer details (several lines)",
             "resolution": "What was done",
             "actor": "Who fixed it",
+            "fix_time": "How long the fix took from when it was raised",
         },
         "default": (
             "Complaint #{complaint_id} fixed\n"
             "{customer_block}\n"
             "Resolution: {resolution}\n"
-            "Fixed by: {actor}"
+            "Fixed by: {actor}\n"
+            "Fixed in: {fix_time}"
         ),
     },
 ]
@@ -282,6 +399,8 @@ GROUP_LABELS = {
 SAMPLE_VALUES: dict[str, str] = {
     "name": "Ramesh K",
     "service": "Railtel",
+    "status_phrase": "expired on 15 Nov 2026",
+    "expiry_date": "22 Nov 2026",
     "amount": "₹589",
     "balance": "₹200",
     "balance_line": "Balance due now: ₹200.",
@@ -291,10 +410,19 @@ SAMPLE_VALUES: dict[str, str] = {
     "download_url": "https://vkdigital.tipturbroadband.in/railtel-invoices/12/pdf",
     "title": "No internet",
     "technician": "Dilip",
+    "fix": "Wire cut restored",
+    "rating_link": "https://vkdigital.tipturbroadband.in/rate/k3J9xQ",
+    "raised": "14 Nov 2026, 9:12 AM",
+    "fixed_at": "14 Nov 2026, 12:22 PM",
+    "fix_time": "3 h 10 min",
+    "area": "Gandhinagar (near water tank)",
+    "reason": "Main fibre cut",
+    "eta": "today 6 PM",
+    "when": "Sun 16 Nov, 2 PM – 4 PM",
     "complaint_id": "142",
     "customer_block": (
         "Customer Name: Ramesh K\nCustomer ID: ka.rameshk\nPhone: 9876543210\n"
-        "Address: CN Road, Tiptur\nComplaint: No internet"
+        "Address: CN Road, Tiptur\nComplaint: No internet\nRaised: 14 Nov 2026, 9:12 AM"
     ),
     "details": "Red light on router since morning",
     "assigned_to": "Dilip",

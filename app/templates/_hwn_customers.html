@@ -1,0 +1,24 @@
+{% if rows %}
+<ul class="hwn-customers">
+  {% for r in rows %}
+  <li>
+    <div>
+      <a href="/customers/{{ r.customer_id }}"><strong>{{ r.customer_name or '—' }}</strong></a>
+      <span class="hwn-state is-{{ r.state }}">{{ r.state }}</span>
+      {% if r.open_complaint_id %}<a class="badge badge-warn badge-link" href="/complaints#complaint-{{ r.open_complaint_id }}">Complaint open</a>{% endif %}
+      <div class="subtle mono">{{ r.upstream_id }}{% if r.card_number %} · VC {{ r.card_number }}{% endif %}</div>
+    </div>
+    <div class="hwn-cust-right">
+      {% if r.customer_phone %}<a href="tel:{{ r.customer_phone }}">{{ r.customer_phone }}</a>{% endif %}
+      {% if can_edit %}
+      <form method="post" action="/hathway-network/customers/{{ r.connection_id }}/remove" onsubmit="return confirm('Remove {{ (r.customer_name or '')|replace("'", '') }} from this node?')">
+        <button class="btn btn-small" type="submit" title="Remove from node">✕</button>
+      </form>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="subtle">No customers on this tap yet.</div>
+{% endif %}

@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+{% set active = "fin_analysis" %}
+{% block title %}Finance analysis · VK Platform{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    {% if ui_v2 %}<a href="/v2/menu">← Menu</a>{% endif %}
+    <h1>Finance analysis</h1>
+  </div>
+</div>
+
+<form class="filters" id="fin-form" method="post" action="/fin_analysis" enctype="multipart/form-data"
+      data-saved-month="{{ month if saved_complete else '' }}"
+      data-hathway-saved="{{ month if hathway_saved else '' }}">
+  <div class="field">
+    <label>Month</label>
+    <select name="month">
+      {% for item in month_options %}
+      <option value="{{ item.value }}" {% if item.value == month %}selected{% endif %}>{{ item.label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn" type="submit" name="action" value="portal">Read from Railtel</button>
+  <button class="btn" type="submit" name="action" value="hathway">Read from Hathway</button>
+  <button class="btn" type="submit" name="action" value="saved">Show saved month</button>
+</form>
+<p id="fin-status" class="subtle" hidden></p>
+<script>
+document.getElementById("fin-form").addEventListener("submit", function (event) {
+  var btn = event.submitter;
+  if (!btn) return;
+  var status = document.getElementById("fin-status");
+  var month = this.elements.month.value;
+  if (btn.value === "portal") {
+    var saved = this.dataset.savedMonth || "";
+    status.hidden = false;
+    status.textContent = month === saved
+      ? "This month is already saved. Showing those rows."
+      : "Downloading this month's finance CSV from Railtel. Leave this page open.";
+  } else if (btn.value === "hathway") {
+    var saved = this.dataset.hathwaySaved || "";
+    status.hidden = false;
+    status.textContent = month === saved
+      ? "This Hathway month is already saved. Showing those totals."
+      : "Opening Hathway LCO Party Ledger. Leave this page open — login and the report can take a minute.";
+  }
+});
+</script>
+
+<details class="fin-provider" data-fin-key="railtel" open>
+  <summary class="dash-section-title">
+    <span>Railtel</span>
+    <span class="fin-provider-toggle" aria-hidden="true">▾</span>
+  </summary>
+  <div class="fin-toolbar">
+    {% if saved_complete %}
+    <p class="subtle">
+      {{ month_label }}
+      {% if saved_from and saved_to %} · {{ saved_from }} to {{ saved_to }}{% endif %}
+      {% if saved_at %} · pulled {{ saved_at|nice_datetime }}{% endif %}.
+    </p>
+    {% else %}
+    <p class="subtle">This month is not saved yet. Read from Railtel downloads that month's CSV and totals it.</p>
+    {% endif %}
+    {% if ready and notes %}
+    <details class="fin-notes">
+      <summary class="fin-info" title="How this range looks">i</summary>
+      <div class="fin-notes-pop">
+        <ul>
+          {% for line in notes %}
+          <li>{{ line }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </details>
+    {% endif %}
+  </div>
+  {% if error %}
+  <div class="card"><p>{{ error }}</p></div>
+  {% endif %}
+  <div class="stats">
+    {% if ready %}
+    <div class="stat">
+      <div class="label">Total Online Topup</div>
+      <div class="value">₹{{ online_topup.amount_paise|rupees }}</div>
+      <div class="hint">What you added · {{ online_topup.count }} transfer{{ "s" if online_topup.count != 1 else "" }}</div>
+    </div>
+    <div class="stat">
+      <div class="label">ANP Shared Credited</div>
+      <div class="value">₹{{ anp_share.amount_paise|rupees }}</div>
+      <div class="hint">Added by Railtel as your service share · {{ anp_share.count }} row{{ "s" if anp_share.count != 1 else "" }}</div>
+    </div>
+    <div class="stat">
+      <div class="label">Renewed From Wallet</div>
+      <div class="value">₹{{ (transfer.amount_paise + termplan.amount_paise)|rupees }}</div>
+      <div class="hint">{{ transfer.count + termplan.count }} customers · regular and term-plan transfers</div>
+    </div>
+    <div class="stat">
+      <div class="label">Current Wallet Balance</div>
+      <div class="value">{% if wallet.ready %}₹{{ wallet.raw }}{% else %}—{% endif %}</div>
+      <div class="hint">
+        {% if wallet.ready %}Live portal{% if wallet.checked_at %} · read {{ wallet.checked_at }}{% endif %}
+        {% else %}Refresh wallet on Providers{% endif %}
+      </div>
+    </div>
+    {% endif %}
+    <div class="stat">
+      <div class="label">Customer collection</div>
+      <div class="value">₹{{ collections.railtel_paise|rupees }}</div>
+      <div class="hint">this app · {{ collections.railtel_count }} receipt{{ "s" if collections.railtel_count != 1 else "" }} this month</div>
+    </div>
+  </div>
+  {% if ready %}
+  <div class="card" style="margin-top:16px">
+    <div class="card-head"><h2>Railtel statement rows</h2></div>
+    {% if lines %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Description</th><th class="num">Rows</th><th class="num">Amount</th></tr>
+        </thead>
+        <tbody>
+          {% for line in lines %}
+          <tr>
+            <td>{{ line.description }}</td>
+            <td class="num">{{ line.count }}</td>
+            <td class="num">₹{{ line.amount_paise|rupees }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="subtle">No statement rows fall in this date range.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</details>
+
+<details class="fin-provider" data-fin-key="hathway" open>
+  <summary class="dash-section-title">
+    <span>Hathway</span>
+    <span class="fin-provider-toggle" aria-hidden="true">▾</span>
+  </summary>
+  <div class="fin-toolbar">
+    {% if hathway.saved_complete %}
+    <p class="subtle">
+      LCO Party Ledger saved
+      {% if hathway.day_from and hathway.day_to %}
+        {{ hathway.day_from }} to {{ hathway.day_to }}.
+      {% endif %}
+    </p>
+    {% else %}
+    <p class="subtle">This month is not saved yet. Read from Hathway opens the LCO Party Ledger, sets From/To, and waits for Submit.</p>
+    {% endif %}
+    {% if hathway.ready and hathway.notes %}
+    <details class="fin-notes">
+      <summary class="fin-info" title="How this range looks">i</summary>
+      <div class="fin-notes-pop">
+        <ul>
+          {% for line in hathway.notes %}
+          <li>{{ line }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </details>
+    {% endif %}
+  </div>
+  {% if hathway.error %}
+  <div class="card"><p>{{ hathway.error }}</p></div>
+  {% endif %}
+  <div class="stats">
+    {% if hathway.ready %}
+    <div class="stat">
+      <div class="label">Total Online Topup</div>
+      <div class="value">₹{{ hathway.credit_raw or (hathway.credit_paise|rupees) }}</div>
+      <div class="hint">Ledger credit · includes package cancel/change</div>
+    </div>
+    <div class="stat">
+      <div class="label">Total Renewed</div>
+      <div class="value">₹{{ hathway.debit_raw or (hathway.debit_paise|rupees) }}</div>
+      <div class="hint">Ledger debit</div>
+    </div>
+    <div class="stat">
+      <div class="label">Current Wallet Balance</div>
+      <div class="value">{% if hathway.wallet.ready %}₹{{ hathway.wallet.raw }}{% else %}—{% endif %}</div>
+      <div class="hint">
+        {% if hathway.wallet.source == "ledger" %}Ledger close at {{ hathway.day_to }}
+        {% elif hathway.wallet.ready %}Live portal{% if hathway.wallet.checked_at %} · read {{ hathway.wallet.checked_at }}{% endif %}
+        {% else %}Refresh wallet on Providers{% endif %}
+      </div>
+    </div>
+    {% endif %}
+    <div class="stat">
+      <div class="label">Customer collection</div>
+      <div class="value">₹{{ collections.hathway_paise|rupees }}</div>
+      <div class="hint">this app · {{ collections.hathway_count or 0 }} receipt{{ "s" if collections.hathway_count != 1 else "" }} this month</div>
+    </div>
+  </div>
+  {% if hathway.ready %}
+  <div class="card" style="margin-top:16px">
+    <div class="card-head"><h2>Hathway ledger</h2></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Column</th><th class="num">Amount</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Opening</td><td class="num">₹{{ hathway.opening_raw or (hathway.opening_paise|rupees) }}</td></tr>
+          <tr><td>Debit (renewed)</td><td class="num">₹{{ hathway.debit_raw or (hathway.debit_paise|rupees) }}</td></tr>
+          <tr><td>Credit (online topup + other)</td><td class="num">₹{{ hathway.credit_raw or (hathway.credit_paise|rupees) }}</td></tr>
+          <tr><td>Closing (wallet at To date)</td><td class="num">₹{{ hathway.closing_raw or (hathway.closing_paise|rupees) }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</details>
+<script>
+(function () {
+  document.querySelectorAll(".fin-provider[data-fin-key]").forEach(function (el) {
+    var key = "fin-panel-" + el.getAttribute("data-fin-key");
+    try {
+      var saved = localStorage.getItem(key);
+      if (saved === "0") el.open = false;
+      if (saved === "1") el.open = true;
+    } catch (err) {}
+    el.addEventListener("toggle", function () {
+      try { localStorage.setItem(key, el.open ? "1" : "0"); } catch (err) {}
+    });
+  });
+  document.querySelectorAll(".fin-notes").forEach(function (el) {
+    el.addEventListener("toggle", function () {
+      if (!el.open) return;
+      document.querySelectorAll(".fin-notes").forEach(function (other) {
+        if (other !== el) other.open = false;
+      });
+    });
+  });
+})();
+</script>
+{% endblock %}

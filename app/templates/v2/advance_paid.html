@@ -18,8 +18,10 @@
 
 {% block content %}
 <p class="v2-page-note">
-  These customers already paid in advance. Tap <strong>Renew</strong> — the advance pays for it,
-  so do not collect again.
+  These customers already paid in advance.
+  <strong>Hathway</strong> renews automatically after midnight on expiry (see
+  <a href="/v2/advance-renewals">Advance renewals</a>).
+  Tap <strong>Renew</strong> only if you need it done immediately — do not collect again.
 </p>
 
 {% if rows %}
@@ -63,7 +65,7 @@
         {% if can('portal_actions') and not item.renew_job_status %}
         <form class="v2-inline-form" method="post" action="/connections/{{ item.id }}/action">
           <input type="hidden" name="action" value="renew">
-          <input type="hidden" name="next" value="/v2/advance-paid">
+          <input type="hidden" name="next" value="/customers/{{ item.customer_id }}">
           <button class="v2-cta v2-cta-compact v2-cta-collect" type="submit">Renew</button>
         </form>
         {% endif %}

@@ -8,10 +8,12 @@
   <div>
     <h1>Payments</h1>
     <div class="subtle">
-      {% if date_from or date_to %}
+      {% if date_from or date_to or provider or agent_id %}
         {{ range_count }} payment(s)
         {% if date_from %} from {{ date_from }}{% endif %}
         {% if date_to %} to {{ date_to }}{% endif %}
+        {% if provider %} · {{ provider_labels.get(provider, provider) }}{% endif %}
+        {% if agent_id %}{% for a in agents if a.id == agent_id %} · by {{ a.name }}{% endfor %}{% endif %}
         · ₹{{ range_total_paise|rupees }}
       {% else %}
         Today ₹{{ stats.collected_today_paise|rupees }} ·
@@ -36,11 +38,98 @@
     <label>To</label>
     <input type="date" name="to" value="{{ date_to }}">
   </div>
+  {% if is_admin %}
+  <div class="field">
+    <label>Provider</label>
+    <select name="provider">
+      <option value="">All providers</option>
+      {% for p in providers %}
+      <option value="{{ p }}" {% if provider == p %}selected{% endif %}>{{ provider_labels.get(p, p) }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label>Collected by</label>
+    <select name="agent">
+      <option value="">All agents</option>
+      {% for a in agents %}
+      <option value="{{ a.id }}" {% if agent_id == a.id %}selected{% endif %}>{{ a.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
   <button class="btn" type="submit">Show</button>
-  {% if date_from or date_to %}<a class="btn" href="/payments">Clear filters</a>{% endif %}
-  <a class="btn" href="/payments?from={{ stats.today }}&to={{ stats.today }}">Today</a>
-  <a class="btn" href="/payments?from={{ stats.month_start }}&to={{ stats.today }}">This month</a>
+  {% if date_from or date_to or provider or agent_id %}<a class="btn" href="/payments">Clear filters</a>{% endif %}
+  <a class="btn" href="/payments?from={{ stats.today }}&to={{ stats.today }}{{ filter_qs }}">Today</a>
+  <a class="btn" href="/payments?from={{ stats.month_start }}&to={{ stats.today }}{{ filter_qs }}">This month</a>
 </form>
+
+{% set mode_names = {"cash": "Cash", "upi": "UPI to agent", "scanner": "Scanner", "owner_upi": "Owner UPI", "bank": "Bank", "cheque": "Cheque"} %}
+{% set base_qs = "from=" ~ date_from ~ "&to=" ~ date_to %}
+{% set selected_agent = (agents | selectattr("id", "equalto", agent_id) | first) if agent_id else none %}
+<div class="stats stats-compact pay-summary">
+  <div class="stat good">
+    <div class="label">Total collected</div>
+    <div class="value">₹{{ range_total_paise|rupees }}</div>
+    <div class="hint">
+      {% if provider %}{{ provider_labels.get(provider, provider) }}{% else %}All providers{% endif %}
+      · {% if selected_agent %}{{ selected_agent.name }}{% elif is_admin %}all agents{% else %}your collections{% endif %}
+    </div>
+  </div>
+  <div class="stat neutral">
+    <div class="label">Payments</div>
+    <div class="value">{{ range_count }}</div>
+    <div class="hint">receipts{% if not (date_from or date_to) %} · all dates{% endif %}</div>
+  </div>
+  <div class="stat neutral">
+    <div class="label">Customers</div>
+    <div class="value">{{ range_customers }}</div>
+    <div class="hint">paid at least once</div>
+  </div>
+</div>
+
+{% if range_count %}
+<div class="card pay-breakdown">
+  <div class="pay-breakdown-row">
+    <span class="pay-breakdown-title">By mode</span>
+    {% for m in summary.by_mode %}
+    <span class="pay-chip">{{ mode_names.get(m.key, m.key or "—") }} <strong>₹{{ m.total_paise|rupees }}</strong> <span class="subtle">· {{ m.count }}</span></span>
+    {% endfor %}
+  </div>
+  {% if not provider %}
+  <div class="pay-breakdown-row">
+    <span class="pay-breakdown-title">By provider</span>
+    {% for pv in summary.by_provider %}
+    {% if is_admin and pv.key %}
+    <a class="pay-chip" href="/payments?{{ base_qs }}&provider={{ pv.key }}{% if agent_id %}&agent={{ agent_id }}{% endif %}">{{ provider_labels.get(pv.key, pv.key) }} <strong>₹{{ pv.total_paise|rupees }}</strong> <span class="subtle">· {{ pv.count }}</span></a>
+    {% else %}
+    <span class="pay-chip">{{ provider_labels.get(pv.key, pv.key) if pv.key else "Several / none" }} <strong>₹{{ pv.total_paise|rupees }}</strong> <span class="subtle">· {{ pv.count }}</span></span>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if is_admin and not agent_id %}
+  <div class="pay-breakdown-row">
+    <span class="pay-breakdown-title">By agent</span>
+    {% for ag in summary.by_agent %}
+    {% if ag.agent_id %}
+    <a class="pay-chip" href="/payments?{{ base_qs }}&agent={{ ag.agent_id }}{% if provider %}&provider={{ provider }}{% endif %}">{{ ag.name }} <strong>₹{{ ag.total_paise|rupees }}</strong> <span class="subtle">· {{ ag.count }}</span></a>
+    {% else %}
+    <span class="pay-chip">{{ ag.name or "—" }} <strong>₹{{ ag.total_paise|rupees }}</strong> <span class="subtle">· {{ ag.count }}</span></span>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+<style>
+  .pay-breakdown { padding: 10px 14px; margin-bottom: 14px; }
+  .pay-breakdown-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; }
+  .pay-breakdown-title { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); min-width: 96px; }
+  .pay-chip { display: inline-flex; gap: 6px; align-items: baseline; padding: 5px 10px; border: 1px solid var(--line);
+              border-radius: 999px; background: var(--panel); color: inherit; font-size: 13px; text-decoration: none; }
+  a.pay-chip:hover { border-color: var(--accent); text-decoration: none; }
+</style>
+{% endif %}
 
 <div class="card">
 {% if rows %}
@@ -48,7 +137,7 @@
 <div class="table-wrap table-wrap-sticky">
 <table>
   <thead>
-    <tr><th>Receipt</th><th>Customer</th><th>When</th><th>Mode</th><th>By</th><th>Reference</th>
+    <tr><th>Receipt</th><th>Customer</th><th>When</th><th>Provider</th><th>Mode</th><th>By</th><th>Reference</th>
         <th class="num">Amount</th><th></th></tr>
   </thead>
   <tbody>
@@ -58,6 +147,7 @@
       <td><a href="/customers/{{ p.customer_id }}">{{ p.customer_name }}</a>
         {% if p.customer_code %}<div class="subtle">{{ p.customer_code }}</div>{% endif %}</td>
       <td class="subtle date">{{ p.paid_at|nice_datetime }}</td>
+      <td class="subtle">{% if p.pay_provider %}{% for pv in p.pay_provider.split(',') %}{{ provider_labels.get(pv, pv) }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}</td>
       <td>{{ p.mode }}</td>
       <td class="subtle">{{ p.collected_by or "—" }}</td>
       <td class="mono subtle">{{ p.reference or "—" }}</td>

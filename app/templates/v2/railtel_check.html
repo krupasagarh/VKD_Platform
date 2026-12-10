@@ -78,16 +78,22 @@
           <div style="color:#991b1b;margin-top:2px">Last check failed: {{ r.last_job_error|plain_error }}</div>
         {% endif %}
       </div>
-      {% if r.status_stale and not r.pending_job_id %}
       <div class="v2-card-foot-actions">
+        {% if r.status_stale and not r.pending_job_id %}
         <form class="v2-inline-form" method="post" action="/railtel-check/refresh" data-duty-free>
           <input type="hidden" name="connection_id" value="{{ r.connection_id }}">
           <input type="hidden" name="q" value="{{ q }}">
           <input type="hidden" name="ui" value="v2">
           <button class="v2-cta v2-cta-compact" type="submit">Fetch latest status</button>
         </form>
+        {% endif %}
+        {% if r.customer_id %}
+        <form class="v2-inline-form" method="post" action="/customers/{{ r.customer_id }}/line-help" data-duty-free>
+          <input type="hidden" name="connection_id" value="{{ r.connection_id }}">
+          <button class="v2-cta v2-cta-compact" type="submit">Line down help</button>
+        </form>
+        {% endif %}
       </div>
-      {% endif %}
     </div>
   </article>
   {% else %}

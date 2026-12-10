@@ -333,6 +333,25 @@ PLAN_BUNDLES = (
     ("all_four", "Railtel + Hathway + IPTV + OTT"),
 )
 BUNDLE_LABELS = dict(PLAN_BUNDLES)
+_BUNDLE_PART_PROVIDER = {"internet": "railtel", "hathway": "hathway", "iptv": "iptv", "ott": "ott"}
+
+
+def bundle_providers(bundle: str) -> set[str] | None:
+    """Providers a household plan bundle pays for; None when no bundle is saved."""
+    key = (bundle or "").strip()
+    if key not in BUNDLE_LABELS:
+        return None
+    if key == "all_four":
+        return set(_BUNDLE_PART_PROVIDER.values())
+    return {_BUNDLE_PART_PROVIDER[part] for part in key.split("_") if part in _BUNDLE_PART_PROVIDER}
+
+
+def custom_plan_covers(plan: dict | None, provider: str) -> bool:
+    """A Hathway-only household plan must not bill or absorb a Railtel renewal."""
+    if not plan:
+        return False
+    covered = bundle_providers(plan.get("bundle") or "")
+    return covered is None or (provider or "").strip().lower() in covered
 
 
 def customer_custom_plan(conn: sqlite3.Connection, customer_id: int) -> dict | None:
@@ -402,6 +421,12 @@ def ensure_custom_plan_bill(
     plan = customer_custom_plan(conn, customer_id)
     if plan is None or plan["amount_paise"] <= 0:
         return None
+    if connection_id:
+        cn = conn.execute(
+            "SELECT provider FROM connections WHERE id = ?", (connection_id,)
+        ).fetchone()
+        if cn is not None and not custom_plan_covers(plan, cn["provider"]):
+            return None
     existing = covering_custom_plan_bill(conn, customer_id)
     if existing is not None:
         return int(existing["id"])
@@ -439,7 +464,12 @@ def customer_collect_paise(
     """Usual amount this household pays — per-connection prices summed when no bundle plan."""
     plan = customer_custom_plan(conn, customer_id)
     if plan and plan["amount_paise"] > 0:
-        return plan["amount_paise"]
+        covered = bundle_providers(plan["bundle"])
+        if covered is None:
+            return plan["amount_paise"]
+        return plan["amount_paise"] + connections_collect_total(
+            conn, customer_id, connections=connections, skip_providers=covered,
+        )
     try:
         row = conn.execute(
             "SELECT collect_paise FROM customers WHERE id = ?", (customer_id,)
@@ -475,6 +505,7 @@ def connections_collect_total(
     *,
     connections=None,
     only_active: bool = True,
+    skip_providers: set[str] | None = None,
 ) -> int:
     """Sum each connection's collect quote (per-STB overrides included)."""
     if connections is None:
@@ -491,6 +522,8 @@ def connections_collect_total(
     total = 0
     for cn in connections or []:
         if only_active and (cn["status"] or "").lower() != "active":
+            continue
+        if skip_providers and (_row_get(cn, "provider") or "").strip().lower() in skip_providers:
             continue
         pkg = {
             "price_paise": _row_get(cn, "package_price_paise"),
@@ -727,7 +760,7 @@ def renewal_bill_amount(
     """Plan + GST, or this customer's usual collect amount if one is saved."""
     quote = quoted_charge(conn_row, package_row)
     plan = customer_custom_plan(conn, int(conn_row["customer_id"]))
-    if plan and plan["amount_paise"] > 0:
+    if plan and plan["amount_paise"] > 0 and custom_plan_covers(plan, _row_get(conn_row, "provider")):
         return {
             "amount_paise": plan["amount_paise"],
             "gst_percentage": 0,
@@ -786,16 +819,80 @@ def connection_validity_days(conn_row: sqlite3.Row | dict, package_row: sqlite3.
     return 30
 
 
-def bind_portal_plan(conn: sqlite3.Connection, connection_id: int, plan_name: str) -> int | None:
+_FEE_LABEL_RE = re.compile(r"renewal\s+fee|per\s+day", re.I)
+
+
+def _plan_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def find_catalog_package(conn: sqlite3.Connection, provider: str, name: str) -> int | None:
+    """Plans-tab package with this portal plan name (ignoring case, spaces and punctuation)."""
+    row = conn.execute(
+        "SELECT id FROM packages WHERE provider = ? AND lower(trim(name)) = lower(trim(?)) "
+        "ORDER BY active DESC, id LIMIT 1",
+        (provider, name),
+    ).fetchone()
+    if row:
+        return int(row["id"])
+    key = _plan_key(name)
+    if not key:
+        return None
+    for pkg in conn.execute(
+        "SELECT id, name FROM packages WHERE provider = ? ORDER BY active DESC, id", (provider,)
+    ):
+        if _plan_key(pkg["name"]) == key:
+            return int(pkg["id"])
+    return None
+
+
+def _railtel_package_from_portal(
+    conn: sqlite3.Connection, name: str, portal_amount
+) -> int | None:
+    """Add a portal-only monthly Railtel plan to the Plans tab, priced from the portal renewal.
+
+    Term plans (x3/x6...) are skipped: their portal renewal amount is one month's top-up.
+    """
+    from .plans import parse_term_months
+
+    if parse_term_months(name):
+        return None
+    try:
+        gross = float(str(portal_amount).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+    if gross <= 0:
+        return None
+    base = int(round(gross * 100 / (1 + RAILTEL_GST_PERCENTAGE / 100)))
+    cur = conn.execute(
+        "INSERT INTO packages(provider, name, price_paise, validity_days, billing_type, "
+        "gst_percentage, active, notes, created_at) VALUES('railtel', ?, ?, 30, 'prepaid', ?, 1, ?, ?)",
+        (name, base, RAILTEL_GST_PERCENTAGE,
+         f"Added from Railtel portal renewal (Rs {gross:.2f} incl. GST)", now_iso()),
+    )
+    return int(cur.lastrowid)
+
+
+def bind_portal_plan(
+    conn: sqlite3.Connection,
+    connection_id: int,
+    plan_name: str,
+    fallback_name: str = "",
+    portal_amount=None,
+) -> int | None:
     """Save the plan the provider portal just reported.
 
-    If that name exists in the catalog, the connection is attached so amount and
-    term follow the live plan instead of the imported CSV row.
+    If that name exists in the Plans tab, the connection is attached so amount and
+    term follow the live plan instead of the imported CSV row. Railtel plans missing
+    from the Plans tab are added from the portal renewal amount when it is known.
     """
     name = (plan_name or "").strip()
+    fallback = (fallback_name or "").strip()
+    if _FEE_LABEL_RE.search(name) and fallback and not _FEE_LABEL_RE.search(fallback):
+        name = fallback
     if not name:
         return None
-    if re.search(r"renewal\s+fee|per\s+day", name, re.I):
+    if _FEE_LABEL_RE.search(name):
         conn.execute(
             "UPDATE connections SET upstream_plan_name = ?, updated_at = ? WHERE id = ?",
             (name, now_iso(), connection_id),
@@ -806,16 +903,23 @@ def bind_portal_plan(conn: sqlite3.Connection, connection_id: int, plan_name: st
     ).fetchone()
     if row is None:
         return None
-    pkg = conn.execute(
-        "SELECT id FROM packages WHERE provider = ? AND lower(trim(name)) = lower(trim(?)) LIMIT 1",
-        (row["provider"], name),
-    ).fetchone()
-    pkg_id = int(pkg["id"]) if pkg else None
-    conn.execute(
-        "UPDATE connections SET upstream_plan_name = ?, package_id = COALESCE(?, package_id), "
-        "updated_at = ? WHERE id = ?",
-        (name, pkg_id, now_iso(), connection_id),
-    )
+    provider = (row["provider"] or "").strip().lower()
+    pkg_id = find_catalog_package(conn, provider, name)
+    if pkg_id is None and provider == "railtel":
+        pkg_id = _railtel_package_from_portal(conn, name, portal_amount)
+    if provider == "railtel":
+        # The portal plan decides the Railtel price; a stale imported package must not linger.
+        conn.execute(
+            "UPDATE connections SET upstream_plan_name = ?, package_id = ?, updated_at = ? "
+            "WHERE id = ?",
+            (name, pkg_id, now_iso(), connection_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE connections SET upstream_plan_name = ?, package_id = COALESCE(?, package_id), "
+            "updated_at = ? WHERE id = ?",
+            (name, pkg_id, now_iso(), connection_id),
+        )
     return pkg_id
 
 
@@ -1043,7 +1147,165 @@ def delete_payment(conn: sqlite3.Connection, payment_id: int) -> None:
 # Reconciliation
 # --------------------------------------------------------------------------- #
 
-def reconcile_customer(conn: sqlite3.Connection, customer_id: int) -> None:
+def _is_portal_outside_bill(bill) -> bool:
+    """Renewal found on the provider portal, not done through VK Platform."""
+    source = (bill["source"] if "source" in bill.keys() else "") or ""
+    notes = (bill["notes"] if "notes" in bill.keys() else "") or ""
+    return source == "portal_outside" or notes.startswith("Renewed on portal")
+
+
+def _payment_can_cover_outside(bill, pay) -> bool:
+    """Outside-portal renewals need a payment on/after the day we detected them.
+
+    Older leftover credit must not silently clear 'enter this cash' follow-ups.
+    """
+    if not _is_portal_outside_bill(bill):
+        return True
+    bill_day = (bill["created_at"] or "")[:10]
+    pay_day = (pay["paid_at"] or "")[:10]
+    return bool(bill_day and pay_day and pay_day >= bill_day)
+
+
+def _outside_prior_bill(
+    conn: sqlite3.Connection,
+    *,
+    customer_id: int,
+    connection_id: int | None,
+    amount_paise: int,
+    period_day: str | None = None,
+) -> int:
+    """Ledger bill for an earlier outside-portal collection (not a new chase)."""
+    day = (period_day or today().strftime("%Y-%m-%d"))[:10]
+    return create_bill(
+        conn,
+        customer_id=customer_id,
+        connection_id=int(connection_id) if connection_id else None,
+        package_id=None,
+        package_name="Outside portal (earlier)",
+        amount_paise=int(amount_paise),
+        period_start=day,
+        period_end=day,
+        source="outside_prior",
+        gst_percentage=0,
+        notes="Earlier outside-portal collection",
+    )
+
+
+def park_credit_before_outside_renew(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    *,
+    connection_id: int | None = None,
+) -> int:
+    """Before opening a portal_outside follow-up, turn leftover credit into a prior bill.
+
+    Runs for every customer. Stops old unallocated cash from silently clearing the
+    new 'enter payment' due, and from later looking like advance once that due is paid.
+    """
+    credit = int(customer_ledger(conn, customer_id).get("credit_paise") or 0)
+    if credit <= 0:
+        return 0
+    _outside_prior_bill(
+        conn,
+        customer_id=customer_id,
+        connection_id=connection_id,
+        amount_paise=credit,
+    )
+    reconcile_customer(conn, customer_id, _settle_stranded=False)
+    return credit
+
+
+def _settle_stranded_outside_payments(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    payments,
+    remaining: list[list[int]],
+) -> bool:
+    """Bill earlier outside-portal collections that were blocked from a newer follow-up.
+
+    After the current portal_outside due is paid with a fresh collection, an older
+    payment (often last month's manual entry) would otherwise sit as fake advance.
+    Applies to every customer on every reconcile — not a one-off.
+    """
+    open_outside = conn.execute(
+        "SELECT COUNT(*) AS n FROM bills WHERE customer_id = ? "
+        "AND status IN ('pending', 'partial') "
+        "AND (source = 'portal_outside' OR COALESCE(notes, '') LIKE 'Renewed on portal%')",
+        (customer_id,),
+    ).fetchone()["n"]
+    if open_outside:
+        return False
+
+    outside_bills = conn.execute(
+        "SELECT id, created_at, connection_id, source, notes FROM bills "
+        "WHERE customer_id = ? AND status != 'cancelled' "
+        "AND (source = 'portal_outside' OR COALESCE(notes, '') LIKE 'Renewed on portal%')",
+        (customer_id,),
+    ).fetchall()
+    if not outside_bills:
+        return False
+
+    created = False
+    for pay, entry in zip(payments, remaining):
+        left = int(entry[1])
+        if left <= 0:
+            continue
+        pay_day = (pay["paid_at"] or "")[:10]
+        if not pay_day:
+            continue
+        blocked = any(
+            pay_day < ((b["created_at"] or "")[:10] or "9999-99-99")
+            for b in outside_bills
+        )
+        if not blocked:
+            continue
+        conn_id = pay["connection_id"]
+        if conn_id is None:
+            for b in outside_bills:
+                if b["connection_id"]:
+                    conn_id = b["connection_id"]
+                    break
+        _outside_prior_bill(
+            conn,
+            customer_id=customer_id,
+            connection_id=int(conn_id) if conn_id else None,
+            amount_paise=left,
+            period_day=pay_day,
+        )
+        created = True
+    return created
+
+
+def repair_outside_portal_ledgers(conn: sqlite3.Connection) -> dict:
+    """Re-reconcile every customer touched by outside-portal renewals.
+
+    Clears fake 'Paid in advance' left by older collections that could not apply
+    to a newer portal_outside follow-up. Safe to run repeatedly.
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT customer_id AS id FROM bills "
+        "WHERE status != 'cancelled' AND ("
+        "  source IN ('portal_outside', 'outside_prior') "
+        "  OR COALESCE(notes, '') LIKE 'Renewed on portal%'"
+        ")"
+    ).fetchall()
+    fixed = 0
+    for row in rows:
+        cid = int(row["id"])
+        before = customer_ledger(conn, cid)
+        reconcile_customer(conn, cid)
+        after = customer_ledger(conn, cid)
+        if before != after:
+            fixed += 1
+    return {"customers": len(rows), "changed": fixed}
+
+
+def reconcile_customer(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    *,
+    _settle_stranded: bool = True,
+) -> None:
     """Re-apply every payment to that customer's open bills, oldest bill first."""
     conn.execute(
         "DELETE FROM bill_payments WHERE payment_id IN "
@@ -1062,8 +1324,8 @@ def reconcile_customer(conn: sqlite3.Connection, customer_id: int) -> None:
         (customer_id,),
     ).fetchall()
     bills = conn.execute(
-        "SELECT id, total_paise, connection_id, collect_later, created_at FROM bills "
-        "WHERE customer_id = ? AND status != 'cancelled' "
+        "SELECT id, total_paise, connection_id, collect_later, created_at, source, notes "
+        "FROM bills WHERE customer_id = ? AND status != 'cancelled' "
         "ORDER BY COALESCE(period_start, created_at), id",
         (customer_id,),
     ).fetchall()
@@ -1085,6 +1347,25 @@ def reconcile_customer(conn: sqlite3.Connection, customer_id: int) -> None:
         entry[1] -= take
         applied_by_bill[int(bill["id"])] += take
 
+    # Money collected with "Also renew" pays for the renewal it triggered, even
+    # though that bill is created after the payment.
+    renewal_bills: dict[int, list[int]] = {}
+    for row in conn.execute(
+        "SELECT j.payment_id, COALESCE(j.bill_id, b.id) AS bill_id FROM upstream_jobs j "
+        "LEFT JOIN bills b ON b.job_id = j.id "
+        "WHERE j.customer_id = ? AND j.payment_id IS NOT NULL AND j.action = 'renew' "
+        "ORDER BY j.id",
+        (customer_id,),
+    ).fetchall():
+        if row["bill_id"]:
+            renewal_bills.setdefault(int(row["payment_id"]), []).append(int(row["bill_id"]))
+    bills_by_id = {int(b["id"]): b for b in bills}
+    for pay, entry in zip(payments, remaining):
+        for bill_id in renewal_bills.get(int(pay["id"]), []):
+            bill = bills_by_id.get(bill_id)
+            if bill is not None and entry[1] > 0:
+                _apply(bill, entry)
+
     # Cash taken against a connection after a collect-later renew settles that
     # renewal first; otherwise it stays on Unpaid renewals and gets collected twice.
     for pay, entry in zip(payments, remaining):
@@ -1097,14 +1378,15 @@ def reconcile_customer(conn: sqlite3.Connection, customer_id: int) -> None:
                 bill["collect_later"]
                 and bill["connection_id"] == pay["connection_id"]
                 and (bill["created_at"] or "")[:10] <= (pay["paid_at"] or "")[:10]
+                and _payment_can_cover_outside(bill, pay)
             ):
                 _apply(bill, entry)
 
     for bill in bills:
-        for entry in remaining:
+        for pay, entry in zip(payments, remaining):
             if applied_by_bill[int(bill["id"])] >= int(bill["total_paise"]):
                 break
-            if entry[1] > 0:
+            if entry[1] > 0 and _payment_can_cover_outside(bill, pay):
                 _apply(bill, entry)
         applied = applied_by_bill[int(bill["id"])]
 
@@ -1117,6 +1399,11 @@ def reconcile_customer(conn: sqlite3.Connection, customer_id: int) -> None:
             "UPDATE bills SET paid_paise = ?, status = ?, updated_at = ? WHERE id = ?",
             (applied, status, stamp, bill["id"]),
         )
+
+    if _settle_stranded and _settle_stranded_outside_payments(
+        conn, customer_id, payments, remaining
+    ):
+        reconcile_customer(conn, customer_id, _settle_stranded=False)
 
 
 def customer_ledger(conn: sqlite3.Connection, customer_id: int) -> dict:
@@ -1135,18 +1422,32 @@ def customer_ledger(conn: sqlite3.Connection, customer_id: int) -> dict:
         "WHERE customer_id = ? AND lower(COALESCE(mode, '')) != 'adjustment'",
         (customer_id,),
     ).fetchone()
+    # Outside-portal renew follow-ups must stay visible in To collect even when
+    # older leftover credit cannot be applied to them.
+    outside = conn.execute(
+        "SELECT COALESCE(SUM(total_paise - paid_paise), 0) AS due FROM bills "
+        "WHERE customer_id = ? AND collect_later = 1 "
+        "AND status IN ('pending', 'partial') "
+        "AND (source = 'portal_outside' OR COALESCE(notes, '') LIKE 'Renewed on portal%')",
+        (customer_id,),
+    ).fetchone()
 
     total_billed = int(billed["total"])
     allocated = int(billed["paid"])
     total_paid = int(paid["total"])
     outstanding = max(0, total_billed - allocated)
     credit = max(0, total_paid - allocated)
+    outside_due = max(0, int(outside["due"] or 0))
+    net_due = outstanding - credit
+    if outside_due > 0:
+        net_due = max(net_due, outside_due)
     return {
         "billed_paise": total_billed,
         "collected_paise": int(collected["total"]),
         "outstanding_paise": outstanding,
         "credit_paise": credit,
-        "net_due_paise": outstanding - credit,
+        "outside_renew_due_paise": outside_due,
+        "net_due_paise": net_due,
     }
 
 
@@ -1263,6 +1564,7 @@ def bill_for_renewal(
     job_id: int | None = None,
     collect_later: bool = False,
     promise_date: str = "",
+    outside_portal: bool = False,
 ) -> tuple[int, date, date]:
     """Create the renewal bill and return (bill_id, period_start, new_expiry).
 
@@ -1270,7 +1572,8 @@ def bill_for_renewal(
     back to the plan's validity so the ledger still advances.
 
     Unpaid portal renews (collect_later or no cash on the job) go on Payment
-    follow-up so they can be chased.
+    follow-up so they can be chased. outside_portal marks renewals done on the
+    provider site (not via VK) so old credit cannot silently clear them.
     """
     billed = renewal_bill_amount(conn, conn_row, package_row)
     custom = billed.get("custom_plan")
@@ -1298,22 +1601,42 @@ def bill_for_renewal(
         return bill_id, period_start, new_expiry
 
     follow = bool(collect_later) and int(billed["amount_paise"] or 0) > 0
-    notes = "Renewed on portal — payment not collected" if follow else None
-    source = "renewal"
+    customer_id = int(conn_row["customer_id"])
+    connection_id = int(conn_row["id"])
+    # Any leftover credit must become a prior bill before we open a new
+    # portal_outside chase — otherwise every customer hits the 849 pattern.
+    if follow and outside_portal:
+        park_credit_before_outside_renew(
+            conn, customer_id, connection_id=connection_id
+        )
+    notes = "Renewed on portal — payment not collected" if (follow and outside_portal) else (
+        "Payment not collected" if follow else None
+    )
+    source = "portal_outside" if (follow and outside_portal) else "renewal"
     if custom:
         package_name = custom["name"]
-        source = "custom_plan"
+        if not (follow and outside_portal):
+            source = "custom_plan"
         extra = custom["details"] or f"Household plan (provider catalog ₹{fmt_rupees(billed['quote']['total_paise'])})"
         notes = f"{notes} · {extra}" if notes else extra
-        existing = covering_custom_plan_bill(conn, int(conn_row["customer_id"]))
+        existing = covering_custom_plan_bill(conn, customer_id)
         if existing is not None:
             if follow and existing["status"] in ("pending", "partial"):
                 conn.execute(
                     "UPDATE bills SET collect_later = 1, "
                     "followup_kind = CASE WHEN followup_kind = 'manual' "
                     "THEN followup_kind ELSE 'renew' END, "
+                    "source = CASE WHEN ? THEN 'portal_outside' ELSE source END, "
+                    "notes = CASE WHEN ? AND (notes IS NULL OR notes = '') "
+                    "THEN ? ELSE notes END, "
                     "updated_at = ? WHERE id = ?",
-                    (now_iso(), int(existing["id"])),
+                    (
+                        1 if outside_portal else 0,
+                        1 if outside_portal else 0,
+                        notes or "Renewed on portal — payment not collected",
+                        now_iso(),
+                        int(existing["id"]),
+                    ),
                 )
                 _set_promise_date(conn, int(existing["id"]), promise_date)
             return int(existing["id"]), period_start, new_expiry
@@ -1323,8 +1646,8 @@ def bill_for_renewal(
         notes = f"{notes} · {extra}" if notes else extra
     bill_id = create_bill(
         conn,
-        customer_id=int(conn_row["customer_id"]),
-        connection_id=int(conn_row["id"]),
+        customer_id=customer_id,
+        connection_id=connection_id,
         package_id=None if custom else (int(package_row["id"]) if package_row is not None else None),
         package_name=package_name,
         amount_paise=billed["amount_paise"],

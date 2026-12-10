@@ -107,9 +107,38 @@
     return name;
   }
 
+  function setMoneyFilter(tag) {
+    var panel = document.getElementById("tab-statement");
+    if (!panel) return;
+    var shown = 0;
+    panel.querySelectorAll(".cd-money-tabs button").forEach(function (btn) {
+      btn.classList.toggle("on", btn.getAttribute("data-money") === tag);
+    });
+    panel.querySelectorAll(".cd-mrow").forEach(function (row) {
+      var on = tag === "all" || row.getAttribute("data-tag") === tag;
+      row.hidden = !on;
+      if (on) shown += 1;
+    });
+    var empty = panel.querySelector(".cd-mlist-empty");
+    if (empty) {
+      empty.hidden = shown > 0;
+      empty.textContent = tag === "paid" ? "No money collected yet." : tag === "bill" ? "No bills yet." : "Nothing here yet.";
+    }
+  }
+
+  document.querySelectorAll(".cd-money-tabs button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      setMoneyFilter(btn.getAttribute("data-money"));
+    });
+  });
+
   function applyPayFilter(on) {
     var panel = document.getElementById("tab-statement");
     if (!panel) return;
+    if (panel.querySelector(".cd-money-tabs")) {
+      setMoneyFilter(on ? "paid" : "all");
+      return;
+    }
     panel.classList.toggle("is-pay-filter", !!on);
     var note = panel.querySelector(".cd-pay-filter-note");
     if (note) note.hidden = !on;
@@ -141,7 +170,12 @@
     var tab = tabFromUrl();
     showTab(tab);
     applyPayFilter(params.get("filter") === "payments");
-    if (HASH_OPEN[hash]) {
+    var justSaved = !!(params.get("flash") || params.get("wa") || params.get("wa_open"));
+    if (justSaved && HASH_OPEN[hash]) {
+      if (history.replaceState) {
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+    } else if (HASH_OPEN[hash]) {
       if (hash === "add-stb") showTab("connections");
       openOverlay(HASH_OPEN[hash]);
     }
@@ -175,6 +209,12 @@
   applyFromUrl({ migrate: true });
   window.addEventListener("hashchange", function () { applyFromUrl(); });
   window.addEventListener("popstate", function () { applyFromUrl(); });
+  window.addEventListener("pageshow", function () {
+    var params = new URLSearchParams(location.search);
+    if (params.get("flash") || params.get("wa") || params.get("wa_open")) {
+      closeAll();
+    }
+  });
 
   function currentTabPath(base) {
     try {
@@ -220,7 +260,8 @@
         hidden.value = currentTabPath(location.pathname);
       }
       var btn = e.submitter || form.querySelector("button[type=submit]");
-      if (btn) {
+      var portalAction = /\/(action|check-all|collect-later)$/.test(action.split("?")[0]);
+      if (btn && !portalAction) {
         btn.classList.add("is-loading");
         btn.disabled = true;
       }
@@ -357,10 +398,82 @@
     var follow = data.follow || {};
     var cashHint = hint ? hint.textContent : "";
     var coverDays = data.coverDays;
+    var planPaise = Number(data.planPaise || 0);
     var chipState = netDue > 0 ? "due" : "usual";
+    var renewIds = [].slice.call(form.querySelectorAll("[name=renew_ids]"));
+    var renewWarn = document.getElementById("collect-renew-warn");
+    var renewWarnText = document.getElementById("collect-renew-warn-text");
+    var renewAllBtn = document.getElementById("collect-renew-all");
+    var renewTouched = false;
 
     function followDue() {
       return conn && conn.value && follow[conn.value] ? Number(follow[conn.value]) : 0;
+    }
+    function isDueNow(id) {
+      var q = quotes[id];
+      return !!q && q.days !== null && q.days !== undefined && Number(q.days) <= 0;
+    }
+    function renewAmount(ids) {
+      var total = 0;
+      var planCounted = false;
+      ids.forEach(function (id) {
+        var q = quotes[id];
+        if (!q) return;
+        if (q.in_plan) {
+          if (!planCounted) total += planPaise;
+          planCounted = true;
+        } else {
+          total += Number(q.total || 0);
+        }
+      });
+      return total;
+    }
+    function tickedIds() {
+      return renewIds.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+    }
+    function anyRenew() {
+      if (renewIds.length) return tickedIds().length > 0;
+      return !!(renewBox && renewBox.checked);
+    }
+    function updateRenewWarn() {
+      if (!renewWarn || !renewIds.length) return;
+      var ticked = tickedIds();
+      var missed = renewIds.filter(function (b) {
+        return !b.checked && isDueNow(b.value);
+      }).map(function (b) { return b.value; });
+      if (!missed.length || modeValue() === "collect_later") {
+        renewWarn.hidden = true;
+        return;
+      }
+      var names = missed.map(function (id) {
+        var q = quotes[id];
+        var when = Number(q.days) < 0 ? "expired " + q.expiry : "expires today";
+        return q.label + " (" + when + ")";
+      });
+      var text;
+      if (!ticked.length) {
+        text = (missed.length > 1 ? "These are" : "This is") + " due for renewal: " + names.join(", ") +
+          ". Tick each one this payment renews.";
+      } else {
+        text = "Also expired: " + names.join(", ") + ".";
+        var paid = currentPaise();
+        var tickedSum = renewAmount(ticked);
+        var bothSum = renewAmount(ticked.concat(missed));
+        if (paid > tickedSum && bothSum > tickedSum && paid >= bothSum - 100) {
+          text += " ₹" + rupees(paid) + " looks like it pays for both — tick it to renew it too.";
+        } else {
+          text += " If this payment covers it, tick it too.";
+        }
+      }
+      renewWarnText.textContent = text;
+      renewWarn.hidden = false;
+    }
+    function tickForConnection() {
+      if (!renewIds.length || renewTouched) return;
+      var picked = conn ? conn.value : "";
+      renewIds.forEach(function (b) {
+        b.checked = !!picked && b.value === picked && isDueNow(picked) && !follow[picked];
+      });
     }
 
     function rupees(paise) {
@@ -390,13 +503,14 @@
       submit.textContent = (followDue() ? "Mark collected ₹" : "Collect ₹") + formatInr(currentPaise());
     }
     function updateHint() {
+      updateRenewWarn();
       if (!hint) return;
       if (modeValue() === "collect_later") {
         hint.textContent = "Service will be renewed. They stay on follow-up until you collect.";
         return;
       }
       if (followDue()) {
-        hint.textContent = renewBox && renewBox.checked
+        hint.textContent = anyRenew()
           ? "Records the payment and queues a new portal renewal."
           : "Already renewed. This only records the payment — tick Also renew for a new renewal.";
         return;
@@ -417,7 +531,10 @@
       } else if (paid > 0) {
         parts.push("Nothing outstanding. This collects for the next cycle.");
       }
-      if (renewBox && renewBox.checked) {
+      var ticked = tickedIds();
+      if (ticked.length > 1) {
+        parts.push(ticked.length + " portal renewals will be queued (₹" + rupees(renewAmount(ticked)) + " for these).");
+      } else if (anyRenew()) {
         parts.push("Portal renewal will be queued.");
       } else if (coverDays !== null && coverDays !== undefined && coverDays !== "" && Number(coverDays) >= 0) {
         parts.push("Cover is still active — leave renewal off unless they need a recharge.");
@@ -482,6 +599,7 @@
       if (connNow !== syncedConn) {
         syncedConn = connNow;
         if (onFollow && renewBox) renewBox.checked = false;
+        tickForConnection();
       }
       if (laterOpt) laterOpt.style.display = "";
       var later = modeValue() === "collect_later";
@@ -521,6 +639,30 @@
     if (renewBox) {
       renewBox.addEventListener("change", updateHint);
     }
+    function afterRenewPick() {
+      renewTouched = true;
+      var ticked = tickedIds();
+      if (ticked.length > 1 && chipState !== "custom" && amount) {
+        var sum = renewAmount(ticked);
+        if (sum > 0 && sum > currentPaise()) {
+          amount.value = rupees(sum);
+          markChip("custom");
+        }
+      }
+      updateSubmit();
+      updateHint();
+    }
+    renewIds.forEach(function (b) {
+      b.addEventListener("change", afterRenewPick);
+    });
+    if (renewAllBtn) {
+      renewAllBtn.addEventListener("click", function () {
+        renewIds.forEach(function (b) {
+          if (isDueNow(b.value)) b.checked = true;
+        });
+        afterRenewPick();
+      });
+    }
     form.querySelectorAll("[data-fill]").forEach(function (chip) {
       chip.addEventListener("click", function () {
         markChip(chip.getAttribute("data-fill"));
@@ -539,6 +681,11 @@
     }
     markChip(netDue > 0 ? "due" : "usual");
     syncMode();
+    form.addEventListener("submit", function () {
+      if (history.replaceState && (location.hash || "").replace("#", "") === "collect") {
+        history.replaceState(null, "", location.pathname + (location.search || ""));
+      }
+    });
   })();
 
   (function addConnection() {
@@ -599,5 +746,39 @@
     }
     sel.addEventListener("change", sync);
     sync();
+  })();
+
+  /* On mobile UI: tuck Home tabs while scrolling down; scroll up brings them back. */
+  (function () {
+    if (!document.body.classList.contains("ui-v2")) return;
+    if (!document.querySelector(".cd-page") || !document.querySelector(".v2-nav")) return;
+    var lastY = window.scrollY || 0;
+    var ticking = false;
+    var threshold = 24;
+
+    function apply() {
+      ticking = false;
+      var y = window.scrollY || 0;
+      var delta = y - lastY;
+      if (y < 48) {
+        document.body.classList.remove("nav-collapsed");
+      } else if (delta > threshold) {
+        document.body.classList.add("nav-collapsed");
+      } else if (delta < -threshold) {
+        document.body.classList.remove("nav-collapsed");
+      }
+      lastY = y;
+    }
+
+    window.addEventListener(
+      "scroll",
+      function () {
+        if (!ticking) {
+          ticking = true;
+          window.requestAnimationFrame(apply);
+        }
+      },
+      { passive: true }
+    );
   })();
 })();

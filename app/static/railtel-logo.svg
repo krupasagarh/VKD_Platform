@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 56" role="img" aria-label="Railtel">
+  <rect x="1" y="4" width="48" height="48" rx="12" fill="#e31c23"/>
+  <path fill="#fff" d="M16 14h16.2c6.4 0 10.6 3.5 10.6 9.1 0 4.2-2.3 7.2-6.1 8.4L40.4 42h-8.2l-3.6-9.6H23.2V42H16V14zm7.2 6.4v6.6h8.1c2.8 0 4.4-1.4 4.4-3.4 0-1.9-1.6-3.2-4.4-3.2H23.2z"/>
+  <text x="62" y="28" fill="#003366" font-family="Arial Black, Arial, sans-serif" font-size="22" font-weight="800" letter-spacing="1.2">RAILTEL</text>
+  <text x="62" y="46" fill="#e31c23" font-family="Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="0.8">BROADBAND</text>
+</svg>

@@ -28,6 +28,6 @@
   <a class="v2-action v2-action-open" href="/customers/{{ cid }}">Open</a>
   {% endif %}
 {% if can('portal_actions') and ns.conn_id %}
-{{ later_menu(ns.conn_id, next_url, btn_class="v2-action v2-action-later") }}
+{{ later_menu(ns.conn_id, "/customers/" ~ cid, btn_class="v2-action v2-action-later") }}
 {% endif %}
 {% endmacro %}

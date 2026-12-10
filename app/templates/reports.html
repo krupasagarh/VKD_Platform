@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% set active = "reports" %}
+{% block title %}Reports · VK Platform{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Reports</h1>
+    <div class="subtle">
+      WhatsApp sends, collections, and portal renewals found outside the app — filter by agent and date.
+    </div>
+  </div>
+</div>
+
+<form class="filters" method="get" action="/reports">
+  {% if is_owner %}
+  <div class="field">
+    <label>Agent</label>
+    <select name="agent_id">
+      <option value="">All agents</option>
+      {% for a in agents %}
+      <option value="{{ a.id }}" {% if agent_filter == a.id %}selected{% endif %}>{{ a.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <div class="field">
+    <label>From</label>
+    <input type="date" name="from" value="{{ day_from }}">
+  </div>
+  <div class="field">
+    <label>To</label>
+    <input type="date" name="to" value="{{ day_to }}">
+  </div>
+  <button class="btn" type="submit">Show</button>
+</form>
+
+<div class="stats">
+  <a class="stat" href="/activity?group=whatsapp&from={{ day_from }}&to={{ day_to }}{% if agent_filter %}&agent_id={{ agent_filter }}{% endif %}">
+    <div class="label">WhatsApp sent</div>
+    <div class="value">{{ wa.sent }}</div>
+    <div class="hint">{% if wa.failed %}{{ wa.failed }} failed{% else %}in this range{% endif %}</div>
+  </a>
+  <a class="stat" href="/payments?from={{ day_from }}&to={{ day_to }}{% if agent_filter %}&agent_id={{ agent_filter }}{% endif %}">
+    <div class="label">Collections</div>
+    <div class="value">₹{{ money.payments_paise|rupees }}</div>
+    <div class="hint">{{ money.payments_count }} payment{{ "s" if money.payments_count != 1 else "" }}</div>
+  </a>
+  <a class="stat {% if money.unpaid_renewals %}warn{% endif %}" href="/payments/follow-up?kind=renew&period=month">
+    <div class="label">Renewed, not paid</div>
+    <div class="value">{{ money.unpaid_renewals }}</div>
+    <div class="hint">₹{{ money.unpaid_renewals_paise|rupees }} open now</div>
+  </a>
+  <a class="stat {% if outside_needs %}warn{% endif %}" href="#outside-renewals">
+    <div class="label">Outside portal renewals</div>
+    <div class="value">{{ outside|length }}</div>
+    <div class="hint">{% if outside_needs %}{{ outside_needs }} may need follow-up{% else %}in this range{% endif %}</div>
+  </a>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-head"><h2>Quick links</h2></div>
+  <div class="subtle" style="display:flex;flex-wrap:wrap;gap:10px;padding:4px 0 8px">
+    <a class="btn" href="/activity?group=whatsapp&from={{ day_from }}&to={{ day_to }}{% if agent_filter %}&agent_id={{ agent_filter }}{% endif %}">Activity · WhatsApp</a>
+    <a class="btn" href="/activity?group=collect&from={{ day_from }}&to={{ day_to }}{% if agent_filter %}&agent_id={{ agent_filter }}{% endif %}">Activity · Collections</a>
+    <a class="btn" href="/activity?group=renew&from={{ day_from }}&to={{ day_to }}{% if agent_filter %}&agent_id={{ agent_filter }}{% endif %}">Activity · Renewals</a>
+    <a class="btn" href="/payments/follow-up?kind=renew&period=month">Payment follow-up</a>
+    <a class="btn" href="/settlements">Settlements</a>
+    {% if is_admin %}<a class="btn" href="/field">Field agents</a>{% endif %}
+  </div>
+</div>
+
+<div class="grid-2" style="margin-top:16px">
+  <div class="card">
+    <div class="card-head"><h2>WhatsApp by agent</h2></div>
+    {% if wa.by_agent %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Agent</th><th class="num">Sent</th><th class="num">Failed</th><th class="num">Total</th></tr></thead>
+        <tbody>
+        {% for row in wa.by_agent %}
+          <tr>
+            <td>
+              {% if is_owner and row.agent_id %}
+              <a href="/reports?agent_id={{ row.agent_id }}&from={{ day_from }}&to={{ day_to }}">{{ row.name }}</a>
+              {% else %}{{ row.name }}{% endif %}
+            </td>
+            <td class="num">{{ row.sent }}</td>
+            <td class="num">{% if row.failed %}<span style="color:var(--bad)">{{ row.failed }}</span>{% else %}0{% endif %}</td>
+            <td class="num">{{ row.total }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">No WhatsApp activity in this range.</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>WhatsApp by type</h2></div>
+    {% if wa.by_type %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Type</th><th class="num">Sent</th><th class="num">Failed</th></tr></thead>
+        <tbody>
+        {% for row in wa.by_type %}
+          <tr>
+            <td><span class="badge">{{ row.kind }}</span></td>
+            <td class="num">{{ row.sent }}</td>
+            <td class="num">{% if row.failed %}<span style="color:var(--bad)">{{ row.failed }}</span>{% else %}0{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">No WhatsApp activity in this range.</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px" id="outside-renewals">
+  <div class="card-head">
+    <h2>Outside portal renewals</h2>
+    <div class="subtle">Expiry grew on Railtel/Hathway without a renew job in this app. Those without payment are pushed to Payment follow-up automatically after a status check.</div>
+  </div>
+  {% if outside %}
+  <div class="table-wrap table-wrap-sticky">
+    <table>
+      <thead><tr>
+        <th>When</th><th>Customer</th><th>Provider</th><th>What</th><th>Follow-up</th>
+      </tr></thead>
+      <tbody>
+      {% for row in outside %}
+        <tr>
+          <td class="subtle" style="white-space:nowrap">{{ row.at }}</td>
+          <td>{% if row.customer_id %}<a href="/customers/{{ row.customer_id }}">{{ row.customer_name or row.customer_id }}</a>{% else %}—{% endif %}</td>
+          <td class="subtle">{{ row.provider or "—" }}{% if row.upstream_id %} · <span class="mono">{{ row.upstream_id }}</span>{% endif %}</td>
+          <td>{{ row.message }}</td>
+          <td>
+            {% if row.open_followups %}
+              <span class="badge badge-warn">On follow-up</span>
+            {% elif row.payments_near %}
+              <span class="badge">Paid nearby</span>
+            {% elif row.needs_followup %}
+              <span class="badge badge-bad">Needs update</span>
+            {% else %}
+              <span class="subtle">—</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">No outside portal renewals in this range.</div>
+  {% endif %}
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-head">
+    <h2>Recent WhatsApp log</h2>
+    <a class="btn btn-small" href="/activity?group=whatsapp&from={{ day_from }}&to={{ day_to }}{% if agent_filter %}&agent_id={{ agent_filter }}{% endif %}">Full activity</a>
+  </div>
+  {% if wa.recent %}
+  <div class="table-wrap table-wrap-sticky">
+    <table>
+      <thead><tr><th>When</th><th>Who</th><th>Status</th><th>What</th><th>Customer</th></tr></thead>
+      <tbody>
+      {% for a in wa.recent %}
+        <tr>
+          <td class="subtle" style="white-space:nowrap">{{ a.at }}</td>
+          <td class="subtle">{{ a.agent_name or a.actor or "—" }}</td>
+          <td><span class="badge {% if a.kind == 'whatsapp_failed' %}badge-bad{% endif %}">{{ a.kind }}</span></td>
+          <td>{{ a.message }}</td>
+          <td>{% if a.customer_id %}<a href="/customers/{{ a.customer_id }}">{{ a.customer_name or a.customer_id }}</a>{% else %}—{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">Nothing in this range.</div>
+  {% endif %}
+</div>
+{% endblock %}
