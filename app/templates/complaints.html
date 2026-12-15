@@ -255,6 +255,15 @@
       <div class="cmp-fixed-block">
         <div>Fixed by <strong>{{ c.resolved_by }}</strong> on {{ c.resolved_at }}</div>
         {% if c.resolution %}<div class="subtle">{{ c.resolution }}</div>{% endif %}
+        {% if c.pole_tag or c.line_id %}
+        <div class="subtle">
+          {% if c.pole_tag %}Pole {{ c.pole_tag }}{% endif %}
+          {% if c.pole_tag and c.line_id %} · {% endif %}
+          {% if c.line_id %}
+            {% for ln in network_lines %}{% if ln.id == c.line_id %}{{ ln.name }}{% endif %}{% endfor %}
+          {% endif %}
+        </div>
+        {% endif %}
         {% if c.rating %}
         <div class="cmp-rating">
           <span class="stars">{{ '★' * c.rating }}</span><span class="stars is-off">{{ '★' * (5 - c.rating) }}</span>
@@ -271,7 +280,7 @@
             <div class="cmp-wa-slot" title="WhatsApp on this phone">
               {% set wa_now = complaint_whatsapp_primary_url(c.id, c.assigned_agent_id, 'fixed' if c.status == 'fixed' else none) %}
               {% if wa_now %}
-              <a class="btn btn-small" href="{{ wa_now }}" target="_blank" rel="noopener">This phone</a>
+              <a class="btn btn-small" href="{{ wa_now }}">This phone</a>
               {% endif %}
               {{ complaint_whatsapp_menu(c.id, c.assigned_agent_id, compact=true) }}
             </div>
@@ -315,6 +324,15 @@
               <option value="other">Others (write below)</option>
             </select>
             <input type="text" name="resolution" placeholder="Extra details (optional)">
+            <input type="text" name="pole_tag" placeholder="Pole / JB (optional)" maxlength="80" autocomplete="off">
+            {% if network_lines %}
+            <select name="line_id" aria-label="Cable line">
+              <option value="">— cable line (optional) —</option>
+              {% for ln in network_lines %}
+              <option value="{{ ln.id }}">{{ ln.name }}{% if ln.area %} · {{ ln.area }}{% endif %}</option>
+              {% endfor %}
+            </select>
+            {% endif %}
             <button class="btn btn-ok" type="submit">Mark fixed</button>
           </form>
         </section>

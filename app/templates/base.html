@@ -82,6 +82,7 @@
       {% endif %}
       <a href="/railtel-check" class="{% if active == 'railtel_check' %}on{% endif %}">Railtel status check</a>
       {% if is_admin %}
+      <a href="/v2/todo" class="{% if active == 'todo' %}on{% endif %}">ToDo</a>
       <a href="/estimates" class="{% if active == 'estimates' %}on{% endif %}">New customer estimate</a>
       {% endif %}
     </div>
@@ -168,6 +169,17 @@
   <div class="nav-scrim" aria-hidden="true"></div>
 
   <main class="content">
+    {% if railtel_portal_override == 'speedfirst' and can('providers') %}
+    <div class="flash flash-warn">
+      <div>
+        Speedfirst login is on for wallet / sync / online.
+        <form class="inline-form" method="post" action="/settings/railtel-portal-override" style="display:inline;margin-left:8px">
+          <input type="hidden" name="next" value="{{ request.url.path }}">
+          <button type="submit" class="btn btn-small">Back to VK Digital</button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
     {% if flash %}
       <div class="flash flash-{{ flash_level }} js-auto-flash">
         <div>{{ flash }}</div>
@@ -188,24 +200,7 @@
       </div>
     {% endif %}
     {% if whatsapp_auto_open and whatsapp_open_url %}
-    <script>
-    (function () {
-      var url = {{ whatsapp_open_url|tojson }};
-      if (!url) return;
-      try {
-        var key = "vk-wa-open:" + url;
-        if (sessionStorage.getItem(key)) return;
-        sessionStorage.setItem(key, "1");
-      } catch (err) {}
-      setTimeout(function () {
-        var link = document.querySelector(".flash-wa-row a.wa-btn, .v2-flash a.wa-btn");
-        if (link) { link.click(); return; }
-        var opened = null;
-        try { opened = window.open(url, "_blank", "noopener"); } catch (err) {}
-        if (!opened) window.location.href = url;
-      }, 400);
-    })();
-    </script>
+    <script>window.VK_WA_OPEN = {{ whatsapp_open_url|tojson }};</script>
     {% endif %}
     {% if iptv_progress and can('portal_actions') %}
     <div class="flash flash-warn">
@@ -250,7 +245,7 @@
 {% if request.cookies.get('vk_ui') == 'v2' %}
 {% include "v2/_nav.html" %}
 {% endif %}
-<script src="/static/field.js?v=flash5s"></script>
+<script src="/static/field.js?v=waapp1"></script>
 {% block extra_js %}{% endblock %}
 <script>
 (function () {

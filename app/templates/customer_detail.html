@@ -184,7 +184,7 @@
 <div class="cd-kpis">
   <div class="cd-kpi-wrap">
   {% if wa_balance %}
-  <a class="cd-kpi-wa" href="{{ wa_balance }}" target="_blank" rel="noopener"
+  <a class="cd-kpi-wa" href="{{ wa_balance }}"
      title="Send balance reminder on WhatsApp" aria-label="Send balance reminder on WhatsApp">{{ wa_icon(16) }}</a>
   {% endif %}
   {% set show_due = ledger.net_due_paise if ledger.net_due_paise > 0 else (ledger.outside_renew_due_paise or 0) %}
@@ -297,7 +297,7 @@
         {% if b.followup_kind != 'manual' and can('customer_whatsapp') %}
           {% set wa = whatsapp_renew_followup_url(customer.name, customer.phone, b.provider) %}
           {% if wa %}
-          <a class="btn-wa wa-menu-icon" href="{{ wa }}" target="_blank" rel="noopener"
+          <a class="btn-wa wa-menu-icon" href="{{ wa }}"
              title="Send payment reminder" aria-label="WhatsApp reminder">{{ wa_icon(16) }}</a>
           {% endif %}
         {% endif %}
@@ -436,6 +436,11 @@
             <form class="inline-form" method="post" action="/customers/{{ customer.id }}/line-help" data-duty-free>
               <input type="hidden" name="connection_id" value="{{ cn.id }}">
               <button class="cd-link" type="submit">Line down help</button>
+            </form>
+            {% elif cn.provider == 'hathway' %}
+            <form class="inline-form" method="post" action="/customers/{{ customer.id }}/cable-help" data-duty-free>
+              <input type="hidden" name="connection_id" value="{{ cn.id }}">
+              <button class="cd-link" type="submit">STB not working</button>
             </form>
             {% endif %}
           </div>

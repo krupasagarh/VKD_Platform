@@ -1,0 +1,26 @@
+{% extends "help/base.html" %}
+{% from "help/_bi.html" import bi_title %}
+{% block title %}Need help? · ಸಹಾಯ{% endblock %}
+
+{% block content %}
+<section class="pay-card help-hero help-hero-compact">
+  {{ bi_title("ಯಾವುದು ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲ?", "What is not working?") }}
+</section>
+
+<section class="help-hub" aria-label="Choose helper">
+  <a class="help-hub-card" href="/help/railtel_check">
+    <img src="/static/help/step-live.png" alt="">
+    <span class="help-hub-en">Internet not working</span>
+    <span class="help-hub-kn">ಇಂಟರ್ನೆಟ್ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲ</span>
+    <span class="help-hub-sub">Railtel · live status, modem, speed</span>
+  </a>
+  <a class="help-hub-card" href="/help/cable_tv_check">
+    <img src="/static/help/step-tv-screen.png" alt="">
+    <span class="help-hub-en">STB / cable TV not working</span>
+    <span class="help-hub-kn">ಸೆಟ್ ಟಾಪ್ ಬಾಕ್ಸ್ / ಕೇಬಲ್ TV</span>
+    <span class="help-hub-sub">Hathway · screen, LED, HDMI</span>
+  </a>
+</section>
+{% endblock %}
+
+{% block footer %}{% endblock %}

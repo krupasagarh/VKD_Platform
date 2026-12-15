@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent guide · Hathway &amp; Railtel · VK Digital</title>
+  <link rel="icon" href="/static/favicon.png">
+  <style>
+    :root {
+      --bg: #0c1220;
+      --bg2: #141c2e;
+      --surface: #1a2438;
+      --line: rgba(255,255,255,.1);
+      --text: #f2f5fb;
+      --muted: #9aa8c2;
+      --accent: #f5c518;
+      --hathway: #e85d04;
+      --railtel: #3b82f6;
+      --ok: #34d399;
+      --shadow: 0 18px 50px rgba(0,0,0,.35);
+      --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+      --display: Georgia, "Times New Roman", serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      font-family: var(--font);
+      color: var(--text);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, rgba(245,197,24,.12), transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, rgba(59,130,246,.14), transparent 50%),
+        linear-gradient(180deg, var(--bg), #080c16 70%);
+      line-height: 1.45;
+    }
+
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+
+    .hero {
+      display: grid;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--accent);
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      font-size: 12px;
+    }
+    .brand img { height: 22px; width: auto; }
+    h1 {
+      margin: 0;
+      font-family: var(--display);
+      font-weight: 500;
+      font-size: clamp(1.8rem, 4vw, 2.6rem);
+      letter-spacing: -.02em;
+    }
+    .lead {
+      margin: 0;
+      max-width: 40rem;
+      color: var(--muted);
+      font-size: 1.05rem;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin: 28px 0 18px;
+    }
+    .tabs {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(255,255,255,.06);
+      border: 1px solid var(--line);
+    }
+    .tabs button {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-weight: 700;
+      padding: 10px 18px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background .25s ease, color .25s ease, transform .2s ease;
+    }
+    .tabs button[aria-pressed="true"] {
+      color: #111;
+      background: var(--accent);
+    }
+    .tabs.mode-hathway button[aria-pressed="true"] { background: var(--hathway); color: #fff; }
+    .tabs.mode-railtel button[aria-pressed="true"] { background: var(--railtel); color: #fff; }
+
+    .playbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .playbar button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-weight: 700;
+      padding: 10px 14px;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    .playbar button.primary {
+      background: var(--accent);
+      color: #111;
+      border-color: transparent;
+    }
+    .playbar .step-label {
+      color: var(--muted);
+      font-size: 13px;
+      min-width: 7rem;
+    }
+
+    .stage {
+      position: relative;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background:
+        linear-gradient(180deg, rgba(255,255,255,.03), transparent 40%),
+        var(--bg2);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      padding: 28px 18px 22px;
+    }
+    .stage::before {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 5px;
+      background: var(--accent);
+      transition: background .3s ease;
+    }
+    body.mode-hathway .stage::before { background: var(--hathway); }
+    body.mode-railtel .stage::before { background: var(--railtel); }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      align-items: stretch;
+      counter-reset: step;
+    }
+    @media (max-width: 860px) {
+      .flow { grid-template-columns: 1fr; }
+      .arrow { display: none !important; }
+    }
+
+    .node {
+      position: relative;
+      counter-increment: step;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 150px;
+      padding: 16px 14px 14px;
+      border-radius: 18px;
+      border: 1px solid var(--line);
+      background: rgba(255,255,255,.03);
+      opacity: .28;
+      transform: translateY(10px) scale(.98);
+      transition:
+        opacity .45s ease,
+        transform .45s cubic-bezier(.2,.8,.2,1),
+        border-color .3s ease,
+        box-shadow .3s ease,
+        background .3s ease;
+    }
+    .node.is-visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    .node.is-active {
+      border-color: color-mix(in srgb, var(--active, var(--accent)) 70%, white);
+      background: color-mix(in srgb, var(--active, var(--accent)) 16%, transparent);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--active, var(--accent)) 35%, transparent),
+                  0 12px 30px rgba(0,0,0,.25);
+    }
+    body.mode-hathway { --active: var(--hathway); }
+    body.mode-railtel { --active: var(--railtel); }
+
+    .node::before {
+      content: counter(step);
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: #111;
+      background: var(--accent);
+    }
+    body.mode-hathway .node::before { background: var(--hathway); color: #fff; }
+    body.mode-railtel .node::before { background: var(--railtel); color: #fff; }
+
+    .node h3 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 750;
+    }
+    .node p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .node .where {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px dashed var(--line);
+      font-size: 12px;
+      color: var(--accent);
+      font-weight: 650;
+    }
+    body.mode-hathway .node .where { color: #ffb347; }
+    body.mode-railtel .node .where { color: #93c5fd; }
+
+    .arrow {
+      position: absolute;
+      top: 50%;
+      right: -12px;
+      width: 18px;
+      height: 2px;
+      background: var(--line);
+      transform: translateY(-50%);
+      z-index: 1;
+    }
+    .arrow::after {
+      content: "";
+      position: absolute;
+      right: -1px;
+      top: -4px;
+      border: 5px solid transparent;
+      border-left-color: var(--muted);
+    }
+    .node.is-visible .arrow {
+      animation: pulse-line 1.4s ease-in-out infinite;
+    }
+    @keyframes pulse-line {
+      0%, 100% { opacity: .35; }
+      50% { opacity: 1; }
+    }
+
+    .panel {
+      display: none;
+      margin-top: 22px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+    }
+    .panel.is-on { display: block; }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+    @media (max-width: 860px) {
+      .feature-grid { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 520px) {
+      .feature-grid { grid-template-columns: 1fr; }
+    }
+    .feat {
+      padding: 14px;
+      border-radius: 16px;
+      border: 1px solid var(--line);
+      background: rgba(0,0,0,.18);
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity .4s ease, transform .4s ease;
+    }
+    .panel.is-on .feat.is-in {
+      opacity: 1;
+      transform: none;
+    }
+    .feat strong {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 14px;
+    }
+    .feat ul {
+      margin: 0;
+      padding-left: 1.1rem;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .feat li { margin: 4px 0; }
+
+    .tip {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: rgba(245,197,24,.08);
+      border: 1px solid rgba(245,197,24,.25);
+      color: #fde68a;
+      font-size: 14px;
+    }
+    body.mode-hathway .tip {
+      background: rgba(232,93,4,.1);
+      border-color: rgba(232,93,4,.35);
+      color: #ffd0a8;
+    }
+    body.mode-railtel .tip {
+      background: rgba(59,130,246,.12);
+      border-color: rgba(59,130,246,.35);
+      color: #bfdbfe;
+    }
+
+    .footer-note {
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .node, .feat, .tabs button, .arrow { transition: none !important; animation: none !important; }
+      .node { opacity: 1; transform: none; }
+      .feat { opacity: 1; transform: none; }
+    }
+  </style>
+</head>
+<body class="mode-hathway">
+  <div class="wrap">
+    <header class="hero">
+      <div class="brand">
+        <img src="/static/logo-wordmark.png?v=2" alt="" onerror="this.style.display='none'">
+        VK Digital Hub · Agent guide
+      </div>
+      <h1>How the day works</h1>
+      <p class="lead">
+        Open this page while training. Pick Hathway or Railtel, press Play, and walk
+        through each step as the flowchart lights up.
+      </p>
+    </header>
+
+    <div class="toolbar">
+      <div class="tabs mode-hathway" id="ispTabs" role="tablist" aria-label="ISP">
+        <button type="button" id="tabHathway" aria-pressed="true">Hathway</button>
+        <button type="button" id="tabRailtel" aria-pressed="false">Railtel</button>
+      </div>
+      <div class="playbar">
+        <span class="step-label" id="stepLabel">Step 0 / 5</span>
+        <button type="button" id="btnPrev">Back</button>
+        <button type="button" class="primary" id="btnPlay">Play</button>
+        <button type="button" id="btnNext">Next</button>
+      </div>
+    </div>
+
+    <section class="stage" aria-live="polite">
+      <!-- Hathway flow -->
+      <div class="panel is-on" id="panel-hathway" data-isp="hathway">
+        <div class="flow" id="flow-hathway">
+          <article class="node" data-step="1">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Find customer</h3>
+            <p>Search by name, phone, or STB / VC number.</p>
+            <div class="where">Customers · Home search</div>
+          </article>
+          <article class="node" data-step="2">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Fix the TV</h3>
+            <p>No picture, blank LED, HDMI issues — guide + auto ticket.</p>
+            <div class="where">More → Hathway STB helper</div>
+          </article>
+          <article class="node" data-step="3">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Renew / activate</h3>
+            <p>Start pack renew or temp on from the connection card. Confirm the job.</p>
+            <div class="where">Customer card · Provider jobs</div>
+          </article>
+          <article class="node" data-step="4">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Collect money</h3>
+            <p>Cash in hand or UPI via shop QR. Track unpaid renewals.</p>
+            <div class="where">Collect cash · Pay QR · Payments</div>
+          </article>
+          <article class="node" data-step="5">
+            <h3>Settle &amp; close</h3>
+            <p>Hand over cash/UPI. Log complaint if still open.</p>
+            <div class="where">Settlements · Complaints</div>
+          </article>
+        </div>
+        <div class="feature-grid">
+          <div class="feat">
+            <strong>Quick check</strong>
+            <ul>
+              <li>Hathway STB helper</li>
+              <li>Hathway network (nodes / taps)</li>
+            </ul>
+          </div>
+          <div class="feat">
+            <strong>Collections</strong>
+            <ul>
+              <li>Collect cash</li>
+              <li>Customer pay QR</li>
+              <li>Unpaid renewals</li>
+              <li>Payments · Settlements</li>
+            </ul>
+          </div>
+          <div class="feat">
+            <strong>Renewals &amp; expiry</strong>
+            <ul>
+              <li>Expiring today</li>
+              <li>Expired follow-up</li>
+              <li>Advance renewals / paid</li>
+              <li>Hathway expiry report</li>
+            </ul>
+          </div>
+          <div class="feat">
+            <strong>On the card</strong>
+            <ul>
+              <li>Retrack</li>
+              <li>Temp activate / deactivate</li>
+              <li>Pack renew</li>
+              <li>Complaints</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tip">Hathway tip: always confirm STB / VC before renewing. Expiring today is your call list.</div>
+      </div>
+
+      <!-- Railtel flow -->
+      <div class="panel" id="panel-railtel" data-isp="railtel">
+        <div class="flow" id="flow-railtel">
+          <article class="node" data-step="1">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Find customer</h3>
+            <p>Search by phone or Railtel login (<span style="font-family:monospace">ka.user</span>).</p>
+            <div class="where">Customers · Railtel status check</div>
+          </article>
+          <article class="node" data-step="2">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Is the line up?</h3>
+            <p>Online now? Red light / reboot steps. Live online list if needed.</p>
+            <div class="where">Status check · Line helper · Online live</div>
+          </article>
+          <article class="node" data-step="3">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Top-up / clear</h3>
+            <p>Renew plan or clear stuck session from the connection card. Confirm the job.</p>
+            <div class="where">Customer card · Provider jobs</div>
+          </article>
+          <article class="node" data-step="4">
+            <div class="arrow" aria-hidden="true"></div>
+            <h3>Collect money</h3>
+            <p>Same cash / UPI tools. Unpaid renewals show who renewed but did not pay.</p>
+            <div class="where">Collect cash · Pay QR · Unpaid</div>
+          </article>
+          <article class="node" data-step="5">
+            <h3>Dealer sync</h3>
+            <p>Owner refreshes renewal dates &amp; plans in one go (VK Digital or Speedfirst).</p>
+            <div class="where">Providers → Sync · Speedfirst toggle</div>
+          </article>
+        </div>
+        <div class="feature-grid">
+          <div class="feat">
+            <strong>Quick check</strong>
+            <ul>
+              <li>Railtel status check</li>
+              <li>Railtel line helper</li>
+              <li>Railtel online (live)</li>
+            </ul>
+          </div>
+          <div class="feat">
+            <strong>Collections</strong>
+            <ul>
+              <li>Collect cash</li>
+              <li>Customer pay QR</li>
+              <li>Unpaid renewals</li>
+              <li>Payments · Settlements</li>
+            </ul>
+          </div>
+          <div class="feat">
+            <strong>Renewals &amp; expiry</strong>
+            <ul>
+              <li>Expiring today</li>
+              <li>Expired follow-up</li>
+              <li>Term renewals (x3 / x6 / x10)</li>
+              <li>Expired list</li>
+            </ul>
+          </div>
+          <div class="feat">
+            <strong>Dealers</strong>
+            <ul>
+              <li>VK Digital = default login</li>
+              <li>Speedfirst = temporary toggle</li>
+              <li>Sync = renewal date + plan</li>
+              <li>Customer tag picks the LCO</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tip">Railtel tip: default is VK Digital. Turn on Speedfirst only when working that dealer’s wallet, sync, or online list.</div>
+      </div>
+    </section>
+
+    <p class="footer-note">
+      Bottom app bar never changes: Home · Customers · Pay QR · Settle · More.
+      Open this file anytime from
+      <code style="color:var(--accent)">/static/guides/agent-flow.html</code>
+    </p>
+  </div>
+
+  <script>
+(function () {
+  var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var mode = "hathway";
+  var step = 0;
+  var timer = null;
+  var tabs = document.getElementById("ispTabs");
+  var tabH = document.getElementById("tabHathway");
+  var tabR = document.getElementById("tabRailtel");
+  var label = document.getElementById("stepLabel");
+  var btnPlay = document.getElementById("btnPlay");
+
+  function panel() {
+    return document.getElementById(mode === "hathway" ? "panel-hathway" : "panel-railtel");
+  }
+
+  function nodes() {
+    return Array.prototype.slice.call(panel().querySelectorAll(".node"));
+  }
+
+  function feats() {
+    return Array.prototype.slice.call(panel().querySelectorAll(".feat"));
+  }
+
+  function stopPlay() {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    btnPlay.textContent = "Play";
+  }
+
+  function setMode(next) {
+    stopPlay();
+    mode = next;
+    document.body.classList.toggle("mode-hathway", mode === "hathway");
+    document.body.classList.toggle("mode-railtel", mode === "railtel");
+    tabs.classList.toggle("mode-hathway", mode === "hathway");
+    tabs.classList.toggle("mode-railtel", mode === "railtel");
+    tabH.setAttribute("aria-pressed", mode === "hathway" ? "true" : "false");
+    tabR.setAttribute("aria-pressed", mode === "railtel" ? "true" : "false");
+    document.getElementById("panel-hathway").classList.toggle("is-on", mode === "hathway");
+    document.getElementById("panel-railtel").classList.toggle("is-on", mode === "railtel");
+    step = 0;
+    render();
+  }
+
+  function render() {
+    var ns = nodes();
+    var total = ns.length;
+    ns.forEach(function (el, i) {
+      var n = i + 1;
+      el.classList.toggle("is-visible", step >= n || reduced);
+      el.classList.toggle("is-active", step === n);
+    });
+    feats().forEach(function (el, i) {
+      var show = step >= total || reduced;
+      if (show) {
+        window.setTimeout(function () {
+          el.classList.add("is-in");
+        }, reduced ? 0 : 80 * i);
+      } else {
+        el.classList.remove("is-in");
+      }
+    });
+    label.textContent = "Step " + step + " / " + total;
+  }
+
+  function go(delta) {
+    var total = nodes().length;
+    step = Math.max(0, Math.min(total, step + delta));
+    render();
+    if (step >= total) stopPlay();
+  }
+
+  function play() {
+    if (timer) {
+      stopPlay();
+      return;
+    }
+    if (step >= nodes().length) step = 0;
+    btnPlay.textContent = "Pause";
+    go(1);
+    timer = window.setInterval(function () {
+      if (step >= nodes().length) {
+        stopPlay();
+        return;
+      }
+      go(1);
+    }, reduced ? 0 : 1600);
+  }
+
+  tabH.addEventListener("click", function () { setMode("hathway"); });
+  tabR.addEventListener("click", function () { setMode("railtel"); });
+  document.getElementById("btnPrev").addEventListener("click", function () {
+    stopPlay();
+    go(-1);
+  });
+  document.getElementById("btnNext").addEventListener("click", function () {
+    stopPlay();
+    go(1);
+  });
+  btnPlay.addEventListener("click", play);
+
+  render();
+})();
+  </script>
+</body>
+</html>

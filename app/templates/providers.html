@@ -100,6 +100,23 @@
     </p>
   {% endif %}
   {% if p.provider == 'railtel' %}
+    <form class="inline-form railtel-dealer-override" method="post" action="/settings/railtel-portal-override"
+          style="margin:12px 0;padding:10px 12px;border:1px solid #e5e7eb;border-radius:10px;background:#fafafa;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <input type="hidden" name="next" value="/providers">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+        <input type="checkbox" name="speedfirst" value="1"
+               {% if railtel_portal_override == 'speedfirst' %}checked{% endif %}
+               onchange="this.form.submit()">
+        Use Speedfirst login
+      </label>
+      <span class="subtle" style="margin:0">
+        Temporary for wallet, sync and online list. Default stays <strong>VK Digital</strong>.
+        Customer renew/status still use each connection’s own dealer.
+        {% if railtel_portal_override == 'speedfirst' %}
+        <strong style="color:#b45309">Speedfirst is on now — uncheck to return to VK Digital.</strong>
+        {% endif %}
+      </span>
+    </form>
     <p class="subtle">
       <strong>Sync subscribers</strong> reads
       <span class="mono">anpcntl/mysubscribers</span> — Renewal Date for monthly plans.

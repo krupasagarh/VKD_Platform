@@ -1253,10 +1253,11 @@ def _type_compose_text(page, box, text: str) -> None:
         page.keyboard.press("Backspace")
     except Exception:
         pass
-    lines = text.split("\n")
+    # insert_text keeps Kannada; keyboard.type() only reliably sends English keys.
+    lines = (text or "").split("\n")
     for i, line in enumerate(lines):
         if line:
-            page.keyboard.type(line, delay=12)
+            page.keyboard.insert_text(line)
         if i < len(lines) - 1:
             page.keyboard.press("Shift+Enter")
     page.wait_for_timeout(250)

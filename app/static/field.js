@@ -1,4 +1,70 @@
 (function () {
+  function whatsappAppUrl(url) {
+    if (!url) return "";
+    if (url.indexOf("whatsapp://") === 0) return url;
+    var phoneText = url.match(
+      /^https?:\/\/(?:wa\.me|api\.whatsapp\.com\/send)\/(\d+)(?:\?text=([^#]*))?/i
+    );
+    if (!phoneText) {
+      phoneText = url.match(
+        /^https?:\/\/(?:www\.)?(?:api\.)?whatsapp\.com\/send\/?\?phone=(\d+)(?:&text=([^#]*))?/i
+      );
+    }
+    if (phoneText) {
+      return "whatsapp://send?phone=" + phoneText[1] +
+        (phoneText[2] ? "&text=" + phoneText[2] : "");
+    }
+    var share = url.match(/^https?:\/\/wa\.me\/?\?text=([^#]*)/i);
+    if (share) return "whatsapp://send?text=" + share[1];
+    return "";
+  }
+
+  function openWhatsApp(url) {
+    if (!url) return;
+    var app = whatsappAppUrl(url) || (url.indexOf("whatsapp://") === 0 ? url : "");
+    if (app) {
+      window.location.href = app;
+      return;
+    }
+    window.location.href = url;
+  }
+
+  window.vkOpenWhatsApp = openWhatsApp;
+
+  document.addEventListener("click", function (event) {
+    var a = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+    if (!a) return;
+    var href = a.getAttribute("href") || "";
+    if (
+      href.indexOf("whatsapp://") !== 0 &&
+      href.indexOf("wa.me") === -1 &&
+      href.indexOf("whatsapp.com/send") === -1
+    ) {
+      return;
+    }
+    event.preventDefault();
+    var mark = a.getAttribute("data-wa-mark");
+    if (mark) {
+      fetch(mark, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "fetch", "Accept": "application/json" }
+      }).catch(function () {});
+    }
+    openWhatsApp(href);
+  }, true);
+
+  function bootWhatsAppAutoOpen() {
+    var url = window.VK_WA_OPEN;
+    if (!url) return;
+    try {
+      var key = "vk-wa-open:" + url;
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch (err) {}
+    setTimeout(function () { openWhatsApp(url); }, 250);
+  }
+
   function postPing(lat, lng, accuracy, source) {
     var body = new URLSearchParams();
     body.set("lat", lat);
@@ -456,6 +522,7 @@
       bindCustomerGpsButtons();
       bindDetailsDismiss();
       autoHideFlash();
+      bootWhatsAppAutoOpen();
     });
   } else {
     watchForms();
@@ -465,5 +532,6 @@
     bindCustomerGpsButtons();
     bindDetailsDismiss();
     autoHideFlash();
+    bootWhatsAppAutoOpen();
   }
 })();

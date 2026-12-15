@@ -43,7 +43,7 @@
     <div class="v2-card-foot v2-card-foot--actions">
       {% if item.phone and item.wa_url %}
       <div class="v2-action-bar">
-        <a class="v2-action v2-action-collect" href="{{ item.wa_url }}" target="_blank" rel="noopener"
+        <a class="v2-action v2-action-collect" href="{{ item.wa_url }}"
            data-wa-mark="/v2/wa-confirmations/{{ item.id }}/phone">This phone</a>
         <form class="v2-inline-form" method="post" action="/v2/wa-confirmations/{{ item.id }}/office">
           <button class="v2-action" type="submit">Office WhatsApp</button>

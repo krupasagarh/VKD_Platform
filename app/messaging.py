@@ -52,6 +52,17 @@ def normalize_wa_phone(phone: str | None) -> str | None:
     return digits if len(digits) >= 10 else None
 
 
+def _provider_is_hathway(provider: str | None, providers_csv: str | None = None) -> bool:
+    """Kannada+English for Hathway work. Railtel-only stays English."""
+    key = (provider or "").strip().lower()
+    if key == "railtel":
+        return False
+    if key == "hathway":
+        return True
+    parts = [p.strip().lower() for p in (providers_csv or "").split(",") if p.strip()]
+    return "hathway" in parts
+
+
 def simple_customer_text(
     key: str,
     name: str | None,
@@ -61,11 +72,20 @@ def simple_customer_text(
     **extra,
 ) -> str:
     """Templates that need {name}, {service}, and optional extra placeholders."""
-    return wa_templates.render(
-        key,
-        name=_safe_name(name),
-        service=service_label(provider, providers_csv=providers_csv),
-        **extra,
+    from .brand import with_preview
+
+    resolved = wa_templates.resolve_customer_key(
+        key, hathway=_provider_is_hathway(provider, providers_csv)
+    )
+    return with_preview(
+        wa_templates.render(
+            resolved,
+            name=_safe_name(name),
+            service=service_label(provider, providers_csv=providers_csv),
+            **extra,
+        ),
+        provider,
+        providers_csv,
     )
 
 
@@ -86,6 +106,34 @@ def renewal_status_phrase(expiry=None) -> str:
     return f"renewal date is {label}"
 
 
+def recharge_status_phrase_kn(expiry=None) -> str:
+    """Kannada status for Hathway — uses ರಿಚಾರ್ಜ್, never ನವೀಕರಣ."""
+    from .money import fmt_date_display, parse_date, today
+
+    day = parse_date(expiry) if not hasattr(expiry, "year") else expiry
+    if day is None:
+        return "ಅವಧಿ ಮುಗಿದಿದೆ"
+    label = fmt_date_display(day)
+    if label == "—":
+        return "ಅವಧಿ ಮುಗಿದಿದೆ"
+    if day < today():
+        return f"{label} ರಂದು ಅವಧಿ ಮುಗಿದಿದೆ"
+    if day == today():
+        return f"ರಿಚಾರ್ಜ್ ದಿನಾಂಕ ಇಂದು ({label})"
+    return f"ರಿಚಾರ್ಜ್ ದಿನಾಂಕ {label}"
+
+
+def _expired_placeholders(
+    expiry,
+    provider: str | None,
+    providers_csv: str | None,
+) -> dict:
+    extra = {"status_phrase": renewal_status_phrase(expiry)}
+    if _provider_is_hathway(provider, providers_csv):
+        extra["status_phrase_kn"] = recharge_status_phrase_kn(expiry)
+    return extra
+
+
 def _whatsapp_compose_url(
     name: str | None,
     phone: str | None,
@@ -101,7 +149,7 @@ def _whatsapp_compose_url(
     msg = simple_customer_text(
         key, name, provider, providers_csv=providers_csv, **extra
     )
-    return f"https://wa.me/{wa_phone}?text={quote(msg)}"
+    return whatsapp_text_url(phone, msg)
 
 
 def expired_whatsapp_url(
@@ -118,7 +166,7 @@ def expired_whatsapp_url(
         "expired",
         provider=provider,
         providers_csv=providers_csv,
-        status_phrase=renewal_status_phrase(expiry),
+        **_expired_placeholders(expiry, provider, providers_csv),
     )
 
 
@@ -130,6 +178,45 @@ def expiring_tonight_whatsapp_url(
     expiry=None,
 ) -> str | None:
     """WhatsApp compose URL — service expires tonight."""
+    return _expiry_date_whatsapp_url(
+        name, phone, "expiring_tonight", provider, providers_csv, expiry
+    )
+
+
+def expiring_soon_whatsapp_url(
+    name: str | None,
+    phone: str | None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
+    expiry=None,
+) -> str | None:
+    """WhatsApp compose URL — service expires in two days."""
+    return _expiry_date_whatsapp_url(
+        name, phone, "expiring_soon", provider, providers_csv, expiry
+    )
+
+
+def expiring_tomorrow_whatsapp_url(
+    name: str | None,
+    phone: str | None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
+    expiry=None,
+) -> str | None:
+    """WhatsApp compose URL — service expires tomorrow."""
+    return _expiry_date_whatsapp_url(
+        name, phone, "expiring_tomorrow", provider, providers_csv, expiry
+    )
+
+
+def _expiry_date_whatsapp_url(
+    name: str | None,
+    phone: str | None,
+    template_key: str,
+    provider: str | None,
+    providers_csv: str | None,
+    expiry,
+) -> str | None:
     from .money import fmt_date_display, parse_date, today
 
     day = parse_date(expiry) if expiry is not None and not hasattr(expiry, "year") else expiry
@@ -139,7 +226,7 @@ def expiring_tonight_whatsapp_url(
     return _whatsapp_compose_url(
         name,
         phone,
-        "expiring_tonight",
+        template_key,
         provider=provider,
         providers_csv=providers_csv,
         expiry_date=expiry_label,
@@ -158,7 +245,7 @@ def expired_whatsapp_text(
         name,
         provider,
         providers_csv=providers_csv,
-        status_phrase=renewal_status_phrase(expiry),
+        **_expired_placeholders(expiry, provider, providers_csv),
     )
 
 
@@ -191,7 +278,7 @@ def invoice_whatsapp_url(
         invoice_no=(invoice_no or "bill").strip(),
         download_url=download_url.strip(),
     )
-    return f"https://wa.me/{wa_phone}?text={quote(msg)}"
+    return whatsapp_text_url(invoice_whatsapp_target_phone(phone), msg)
 
 
 def invoice_caption_text(name: str | None, invoice_no: str, provider: str = "railtel") -> str:
@@ -232,11 +319,20 @@ def renewed_whatsapp_text(
         up_line = "Internet would be up in few min"
     else:
         up_line = "it should be up in few min"
-    return wa_templates.render(
-        "renewed",
-        name=_safe_name(name),
-        service=service_label(provider, providers_csv=providers_csv),
-        up_line=up_line,
+    from .brand import with_preview
+
+    resolved = wa_templates.resolve_customer_key(
+        "renewed", hathway=_provider_is_hathway(provider, providers_csv)
+    )
+    return with_preview(
+        wa_templates.render(
+            resolved,
+            name=_safe_name(name),
+            service=service_label(provider, providers_csv=providers_csv),
+            up_line=up_line,
+        ),
+        provider,
+        providers_csv,
     )
 
 
@@ -254,24 +350,41 @@ def payment_received_whatsapp_text(
 
     if amount_paise is not None and int(amount_paise) > 0:
         amount = f"₹{fmt_rupees(amount_paise)}"
+        amount_kn = amount
     else:
         amount = "your payment"
-    balance = balance_line = ""
+        amount_kn = "ಪಾವತಿ"
+    balance = balance_line = balance_line_kn = ""
     if remaining_paise is not None:
         if int(remaining_paise) <= 0:
             balance = "Nil"
             balance_line = "Nothing outstanding. Thank you."
+            balance_line_kn = "ಯಾವುದೇ ಬಾಕಿ ಇಲ್ಲ. ಧನ್ಯವಾದಗಳು."
         else:
             balance = f"₹{fmt_rupees(remaining_paise)}"
             balance_line = f"Balance due now: {balance}."
-    return wa_templates.render(
-        "payment_received",
+            balance_line_kn = f"ಈಗ ಬಾಕಿ: {balance}."
+    from .brand import with_preview
+
+    hathway = _provider_is_hathway(provider, providers_csv)
+    key = "payment_received_hathway" if hathway else "payment_received"
+    values = dict(
         name=_safe_name(name),
         service=service_label(provider, providers_csv=providers_csv),
         amount=amount,
+        amount_kn=amount_kn,
         balance=balance,
         balance_line=balance_line,
+        balance_line_kn=balance_line_kn,
         renew_line="Renewal will be processed shortly." if renew_queued else "",
+        renew_line_kn=(
+            "ಶೀಘ್ರದಲ್ಲೇ ರಿಚಾರ್ಜ್ ಮಾಡಲಾಗುವುದು." if renew_queued else ""
+        ),
+    )
+    return with_preview(
+        wa_templates.render(key, **values),
+        provider,
+        providers_csv,
     )
 
 
@@ -311,10 +424,16 @@ def complaint_technician_assigned_whatsapp_text(
     title: str,
     technician: str,
     raised_at: str | None = None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
 ) -> str:
     """Tell the customer a technician is assigned for their complaint."""
-    return wa_templates.render(
+    key = wa_templates.resolve_customer_key(
         "complaint_customer",
+        hathway=_provider_is_hathway(provider, providers_csv),
+    )
+    return wa_templates.render(
+        key,
         name=_safe_name(name),
         title=(title or "your complaint").strip() or "your complaint",
         technician=(technician or "our technician").strip() or "our technician",
@@ -331,10 +450,16 @@ def complaint_fixed_whatsapp_text(
     rating_link: str = "",
     raised_at: str | None = None,
     fixed_at: str | None = None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
 ) -> str:
     """Tell the customer their complaint is fixed and the service is working."""
-    return wa_templates.render(
+    key = wa_templates.resolve_customer_key(
         "complaint_fixed_customer",
+        hathway=_provider_is_hathway(provider, providers_csv),
+    )
+    return wa_templates.render(
+        key,
         name=_safe_name(name),
         title=(title or "your complaint").strip() or "your complaint",
         technician=(technician or "our technician").strip() or "our technician",
@@ -360,21 +485,67 @@ def line_help_whatsapp_url(name: str | None, phone: str | None) -> str | None:
     return whatsapp_text_url(phone, text)
 
 
+def cable_help_whatsapp_url(name: str | None, phone: str | None) -> str | None:
+    """Public Hathway STB helper link for the customer to tap in WhatsApp."""
+    from .cable_help import public_url
+
+    text = simple_customer_text("cable_help", name, "hathway", help_url=public_url())
+    return whatsapp_text_url(phone, text)
+
+
+def google_review_whatsapp_text(
+    name: str | None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
+) -> str:
+    """Ask a happy customer for a Google review — staff send this only when they choose."""
+    from .brand import google_review_url
+    from .db import connection
+
+    with connection() as conn:
+        review_url = google_review_url(conn)
+    key = wa_templates.resolve_customer_key(
+        "google_review",
+        hathway=_provider_is_hathway(provider, providers_csv),
+    )
+    return wa_templates.render(
+        key,
+        name=_safe_name(name),
+        review_url=review_url,
+    )
+
+
+def google_review_whatsapp_url(
+    name: str | None,
+    phone: str | None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
+) -> str | None:
+    return whatsapp_text_url(
+        phone,
+        google_review_whatsapp_text(name, provider, providers_csv),
+    )
+
+
 def whatsapp_text_url(phone: str | None, text: str) -> str | None:
-    """wa.me link to the customer's own number. Never uses the invoice test intercept."""
+    """Open the WhatsApp app to this number with a pre-filled message.
+
+    Uses whatsapp:// so the phone opens WhatsApp directly instead of a
+    browser tab with an “Open WhatsApp” popup (wa.me).
+    """
     wa_phone = normalize_wa_phone(phone)
     body = (text or "").strip()
     if not wa_phone or not body:
         return None
-    return f"https://wa.me/{wa_phone}?text={quote(body)}"
+    return f"whatsapp://send?phone={wa_phone}&text={quote(body)}"
 
 
 def whatsapp_share_url(text: str) -> str | None:
-    """wa.me link with no phone — opens WhatsApp so the user picks a group or contact."""
+    """Open WhatsApp to pick a chat, with a pre-filled message."""
     body = (text or "").strip()
     if not body:
         return None
-    return f"https://wa.me/?text={quote(body)}"
+    return f"whatsapp://send?text={quote(body)}"
 
 
 def renewed_whatsapp_url(
@@ -397,11 +568,21 @@ def balance_reminder_whatsapp_text(
 ) -> str:
     from .money import fmt_rupees
 
-    return wa_templates.render(
+    from .brand import with_preview
+
+    key = wa_templates.resolve_customer_key(
         "balance_reminder",
-        name=_safe_name(name),
-        service=service_label(provider, providers_csv=providers_csv),
-        amount=f"₹{fmt_rupees(due_paise)}",
+        hathway=_provider_is_hathway(provider, providers_csv),
+    )
+    return with_preview(
+        wa_templates.render(
+            key,
+            name=_safe_name(name),
+            service=service_label(provider, providers_csv=providers_csv),
+            amount=f"₹{fmt_rupees(due_paise)}",
+        ),
+        provider,
+        providers_csv,
     )
 
 

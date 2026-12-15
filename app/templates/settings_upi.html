@@ -32,6 +32,11 @@
           <input type="text" name="upi_payee" value="{{ payee }}" placeholder="VK DIGITAL">
         </div>
       </div>
+      <div class="field" style="margin-top:12px">
+        <label>Google review / listing link</label>
+        <input type="url" name="google_review_url" value="{{ google_review_url }}"
+               placeholder="https://share.google/…" autocomplete="off">
+      </div>
       <label class="check" style="margin:12px 0">
         <input type="checkbox" name="enabled" value="1" {% if enabled %}checked{% endif %}>
         Portal enabled for customers
@@ -55,5 +60,20 @@
     </p>
     <a class="btn" href="/pay" target="_blank" rel="noopener">Preview customer page</a>
   </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-head"><h2>Google review QR</h2></div>
+  <p class="subtle">
+    Print for the counter if you want. Staff can also send <strong>Ask Google review</strong> from a customer’s WhatsApp menu when the visit went well. Not attached to pay or receipts.
+  </p>
+  {% if google_review_qr_url %}
+  <p>
+    <img alt="Google review QR"
+         src="{{ google_review_qr_url }}"
+         width="180" height="180">
+  </p>
+  {% endif %}
+  <p class="subtle"><code>{{ google_review_url }}</code></p>
 </div>
 {% endblock %}

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, unquote
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from .. import auth, billing, bix_history, bix_schedule, bix_sync, customer_estimate, field, hathway_expiry_sync, hathway_finance, hathway_network, inventory, iptv_plans, line_check, list_exports, ott_plans, public_pay, railtel_finance, repo, service_notices, settlements
+from .. import auth, billing, bix_history, bix_schedule, bix_sync, brand, customer_estimate, field, hathway_expiry_sync, hathway_finance, hathway_network, inventory, iptv_plans, line_check, list_exports, ott_plans, public_pay, railtel_finance, repo, service_notices, settlements
 from ..csv_export import EXPORT_ROW_LIMIT, export_url, wants_csv
 from ..config import settings
 from ..db import connection, get_setting, is_fetch_request, log_activity, set_setting, transaction
@@ -350,6 +350,8 @@ def _load_nav(conn: sqlite3.Connection, request: Request, agent) -> dict:
         "pay_portal_open": 0,
         "unpaid_renewals": 0,
         "wa_confirms": 0,
+        "expiry_reminders": 0,
+        "todos_open": 0,
     }
     otp_jobs: list[dict] = []
     iptv_progress: list[dict] = []
@@ -453,6 +455,12 @@ def _load_nav(conn: sqlite3.Connection, request: Request, agent) -> dict:
             from ..whatsapp_notify import pending_wa_confirm_count
 
             nav["wa_confirms"] = pending_wa_confirm_count(conn)
+            from ..expiry_reminders import pending_count as expiry_reminder_count
+
+            nav["expiry_reminders"] = expiry_reminder_count(conn)
+            from ..todo import open_count as todo_open_count
+
+            nav["todos_open"] = todo_open_count(conn)
     except Exception:
         pass
     return {
@@ -480,11 +488,19 @@ def _render(request: Request, template: str, **context) -> HTMLResponse:
     context.setdefault("whatsapp_auto_open", request.query_params.get("wa_open", "") == "1")
     context.setdefault("nav", chrome["nav"])
     context.setdefault("provider_labels", PROVIDER_LABELS_VIEW)
-    from ..railtel_accounts import RAILTEL_DEALER_LABELS, RAILTEL_DEALER_SHORT, RAILTEL_DEALERS
+    from ..railtel_accounts import (
+        RAILTEL_DEALER_LABELS,
+        RAILTEL_DEALER_SHORT,
+        RAILTEL_DEALERS,
+        get_railtel_portal_override,
+    )
 
     context.setdefault("railtel_dealers", RAILTEL_DEALERS)
     context.setdefault("railtel_dealer_labels", RAILTEL_DEALER_LABELS)
     context.setdefault("railtel_dealer_short", RAILTEL_DEALER_SHORT)
+    if "railtel_portal_override" not in context:
+        with connection() as conn:
+            context["railtel_portal_override"] = get_railtel_portal_override(conn)
     context.setdefault("fixed_provider", auth.agent_provider_scope(agent))
     context.setdefault("action_labels", ACTION_LABELS)
     context.setdefault("live_mode", settings.is_live)
@@ -4189,6 +4205,40 @@ def provider_action(request: Request, provider: str, action: str):
     )
 
 
+@router.post("/settings/railtel-portal-override")
+async def railtel_portal_override_save(request: Request):
+    """Temporary Speedfirst login for wallet/sync/online. Default remains VK Digital."""
+    if not auth.can(request.state.agent, "providers"):
+        return _forbidden("Provider settings need the providers permission.")
+    form = await request.form()
+    use_speedfirst = str(form.get("speedfirst") or form.get("kalpataru") or "").strip() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    )
+    next_url = (str(form.get("next") or "") or "/providers").strip() or "/providers"
+    if not next_url.startswith("/"):
+        next_url = "/providers"
+
+    from ..railtel_accounts import RAILTEL_DEALER_LABELS, set_railtel_portal_override
+
+    with transaction() as conn:
+        stored = set_railtel_portal_override(conn, "speedfirst" if use_speedfirst else "")
+        label = RAILTEL_DEALER_LABELS.get(stored, "VK Digital") if stored else "VK Digital"
+        log_activity(
+            conn,
+            "railtel_portal_override",
+            f"Railtel dealer login set to {label} (temporary)",
+            actor=_job_by(request),
+        )
+    if stored:
+        flash = "Speedfirst login on — wallet, sync and online use Speedfirst until you turn this off."
+    else:
+        flash = "Back to VK Digital login (default)."
+    return _redirect(next_url, flash=flash)
+
+
 # --------------------------------------------------------------------------- #
 # Jobs
 # --------------------------------------------------------------------------- #
@@ -4512,6 +4562,7 @@ def complaints_page(request: Request):
         suspects = (
             service_notices.suspected_outages(conn) if scope != "railtel" and not export else []
         )
+        network_lines = [] if export else line_check.list_lines(conn)
     if export:
         return list_exports.complaints_csv(rows)
     export_params = {"status": status}
@@ -4535,6 +4586,7 @@ def complaints_page(request: Request):
         line_checks=line_checks,
         verdict_labels=line_check.VERDICT_LABELS,
         complaint_fixes=repo.COMPLAINT_FIXES,
+        network_lines=network_lines,
         recent_fixed=recent_fixed,
         ratings=ratings,
         suspects=suspects,
@@ -4699,6 +4751,8 @@ def complaint_fix(
     lat: str = Form(""),
     lng: str = Form(""),
     accuracy: str = Form(""),
+    pole_tag: str = Form(""),
+    line_id: str = Form(""),
 ):
     if not auth.can(request.state.agent, "complaints"):
         return _forbidden()
@@ -4717,16 +4771,25 @@ def complaint_fix(
     stamp = now_iso()
     coords = field.parse_coords(lat, lng)
     acc = field.parse_accuracy(accuracy)
+    pole = pole_tag.strip()[:80]
+    mapped_line_id = int(line_id) if (line_id or "").strip().isdigit() else None
     with transaction() as conn:
         row = conn.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
         if row is None:
             return _redirect("/complaints", flash="Complaint not found.", level="err")
         fix_label = repo.COMPLAINT_FIX_LABELS.get(fix_code, "") if fix_code != "other" else ""
         resolution = " — ".join(x for x in (fix_label, note) if x) or row["last_note"] or "Fixed"
+        mapped_name = line_check.map_on_close(
+            conn,
+            customer_id=int(row["customer_id"]),
+            line_id=mapped_line_id,
+            pole_tag=pole,
+        )
         conn.execute(
             "UPDATE complaints SET status = 'fixed', resolution = ?, resolution_category = ?, "
             "resolved_by = ?, resolved_agent_id = ?, resolved_at = ?, updated_at = ?, "
-            "rating_token = COALESCE(rating_token, ?) WHERE id = ?",
+            "rating_token = COALESCE(rating_token, ?), pole_tag = ?, line_id = ?, "
+            "fix_lat = ?, fix_lng = ? WHERE id = ?",
             (
                 resolution,
                 fix_code,
@@ -4735,6 +4798,10 @@ def complaint_fix(
                 stamp,
                 stamp,
                 secrets.token_urlsafe(6),
+                pole,
+                mapped_line_id,
+                coords[0] if coords else None,
+                coords[1] if coords else None,
                 complaint_id,
             ),
         )
@@ -4747,9 +4814,15 @@ def complaint_fix(
             accuracy=acc,
             source="complaint",
         )
+        extra = []
+        if pole:
+            extra.append(f"pole {pole}")
+        if mapped_name:
+            extra.append(f"line {mapped_name}")
+        where = f" ({', '.join(extra)})" if extra else ""
         log_activity(
             conn, "complaint_fixed",
-            f"Complaint #{complaint_id} fixed by {actor}: {row['title']}",
+            f"Complaint #{complaint_id} fixed by {actor}: {row['title']}{where}",
             customer_id=int(row["customer_id"]), actor=actor,
             lat=coords[0] if coords else None,
             lng=coords[1] if coords else None,
@@ -5384,6 +5457,7 @@ def settings_upi_page(request: Request):
         vpa = public_pay.effective_upi_vpa(conn)
         payee = public_pay.effective_payee_name(conn)
         enabled = public_pay.public_pay_enabled(conn)
+        review_url = brand.google_review_url(conn)
     if settings.public_base_url:
         public_url = f"{settings.public_base_url.rstrip('/')}/pay"
     else:
@@ -5391,6 +5465,10 @@ def settings_upi_page(request: Request):
     public_qr_url = (
         "https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=10&data="
         + quote(public_url, safe="")
+    )
+    review_qr_url = (
+        "https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=10&data="
+        + quote(review_url, safe="")
     )
     return _render(
         request,
@@ -5401,6 +5479,8 @@ def settings_upi_page(request: Request):
         enabled=enabled,
         public_url=public_url,
         public_qr_url=public_qr_url,
+        google_review_url=review_url,
+        google_review_qr_url=review_qr_url,
     )
 
 
@@ -5410,10 +5490,18 @@ def settings_upi_save(
     upi_vpa: str = Form(""),
     upi_payee: str = Form(""),
     enabled: str = Form(""),
+    google_review_url: str = Form(""),
 ):
     if not auth.can(request.state.agent, "agents"):
         return _forbidden()
     portal_on = (enabled or "").strip().lower() not in {"", "0", "false", "off", "no"}
+    review = (google_review_url or "").strip() or brand.DEFAULT_GOOGLE_REVIEW_URL
+    if not brand.is_google_review_url(review):
+        return _redirect(
+            "/settings/upi",
+            flash="Google review link must be an https:// Google Maps or share.google URL.",
+            level="err",
+        )
     with transaction() as conn:
         public_pay.save_public_pay_settings(
             conn,
@@ -5421,13 +5509,14 @@ def settings_upi_save(
             upi_payee=upi_payee,
             enabled=portal_on,
         )
+        set_setting(conn, "google_review_url", review)
         log_activity(
             conn,
             "settings_updated",
             "Customer pay UPI settings updated",
             actor=(request.state.agent or {}).get("name"),
         )
-    return _redirect("/settings/upi", flash="UPI and pay portal settings saved.")
+    return _redirect("/settings/upi", flash="UPI, pay portal and Google review settings saved.")
 
 
 @router.get("/settings/whatsapp-templates", response_class=HTMLResponse)

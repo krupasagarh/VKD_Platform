@@ -33,7 +33,7 @@ def request_ip(request: Request) -> str:
     client = getattr(request, "client", None)
     return (client.host if client else "") or "unknown"
 
-PUBLIC_PATH_PREFIXES = ("/login", "/static", "/healthz", "/favicon.ico", "/rate/")
+PUBLIC_PATH_PREFIXES = ("/login", "/static", "/healthz", "/favicon.ico", "/rate/", "/n/")
 PUBLIC_HELP_PREFIX = "/help"
 
 # Customer self-pay (QR → phone → UPI). Staff confirm at /pay/admin/* (still logged-in).

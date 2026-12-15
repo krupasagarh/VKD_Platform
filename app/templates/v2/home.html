@@ -21,6 +21,7 @@
         <a class="v2-led v2-led-renew" href="/jobs/{{ rj.id }}" title="Renewal / job in process"></a>
         {% endif %}
         {% if (stats.get('wa_confirms') or 0) %}<a class="v2-led v2-led-wa" href="/v2/wa-confirmations" title="WhatsApp confirmation waiting"></a>{% endif %}
+        {% if (stats.get('expiry_reminders') or 0) %}<a class="v2-led v2-led-wa" href="/v2/expiry-reminders" title="Expiry reminders waiting"></a>{% endif %}
         {% if cmp.led_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
         {% if cmp.led_fixed %}<span class="v2-led v2-led-fixed" title="Complaint just solved"></span>{% endif %}
       </span>

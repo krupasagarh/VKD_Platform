@@ -28,6 +28,7 @@
 {% set cmp = stats.get('complaints') or {} %}
 {% set show_cmp = can('complaints') %}
 {% set wa_n = stats.get('wa_confirms') or 0 %}
+{% set er_n = stats.get('expiry_reminders') or 0 %}
 
 <div class="v2-home">
 
@@ -84,6 +85,11 @@
         <div class="v2-tile-label">Today's collection</div>
       </a>
       {% if is_admin %}
+      <a class="v2-tile v2-tile-fina" href="/v2/todo">
+        <div class="v2-tile-num">{{ nav.todos_open or 0 }}</div>
+        <div class="v2-tile-label">ToDo</div>
+        <div class="v2-tile-hint">tasks · ETA · notes</div>
+      </a>
       <a class="v2-tile v2-tile-fina" href="/fin_analysis">
         <div class="v2-tile-num">Fin-A</div>
         <div class="v2-tile-label">This month</div>
@@ -149,20 +155,25 @@
   {% endif %}
 
   {% if is_admin %}
-  <details class="v2-home-fold v2-home-wa{% if wa_n %} is-alert-open{% endif %}"
-           data-fold-key="wa-confirm" {% if wa_n %}open{% endif %}>
+  <details class="v2-home-fold v2-home-wa{% if wa_n or er_n %} is-alert-open{% endif %}"
+           data-fold-key="wa-confirm" {% if wa_n or er_n %}open{% endif %}>
     <summary class="v2-sec-title">
       <span class="v2-fold-label">
-        <span>WhatsApp confirmation</span>
-        {% if wa_n %}<span class="v2-led v2-led-wa" title="Renewal messages waiting to send"></span>{% endif %}
+        <span>WhatsApp</span>
+        {% if wa_n or er_n %}<span class="v2-led v2-led-wa" title="WhatsApp waiting to send"></span>{% endif %}
       </span>
       <span class="v2-home-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-tiles v2-tiles-2">
       <a class="v2-tile" href="/v2/wa-confirmations">
         <div class="v2-tile-num{% if wa_n %} is-warn{% endif %}">{{ wa_n }}</div>
-        <div class="v2-tile-label">Pending</div>
+        <div class="v2-tile-label">Confirmations</div>
         <div class="v2-tile-hint">{% if wa_n %}renewal message not sent{% else %}all sent{% endif %}</div>
+      </a>
+      <a class="v2-tile" href="/v2/expiry-reminders">
+        <div class="v2-tile-num{% if er_n %} is-warn{% endif %}">{{ er_n }}</div>
+        <div class="v2-tile-label">Expiry reminders</div>
+        <div class="v2-tile-hint">tonight · 1 day · 2 days · one by one</div>
       </a>
     </div>
   </details>

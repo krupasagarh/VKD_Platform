@@ -1,0 +1,36 @@
+{% macro stb(led='') %}
+<div class="help-stb {% if led == 'red' %}is-red{% elif led == 'green' %}is-green{% elif led == 'off' %}is-off{% endif %}" aria-hidden="true">
+  <svg viewBox="0 0 220 120" width="220" height="120">
+    <rect x="48" y="8" width="124" height="70" rx="6" fill="#1f2937"/>
+    <rect x="56" y="16" width="108" height="54" rx="3" fill="#111827"/>
+    <rect x="28" y="78" width="164" height="28" rx="8" fill="#1f2937"/>
+    <rect x="38" y="86" width="88" height="12" rx="3" fill="#111827"/>
+    <text x="44" y="96" fill="#9ca3af" font-size="8" font-family="system-ui,sans-serif" font-weight="700">STB</text>
+    <circle class="led led-pwr" cx="148" cy="92" r="6"/>
+    <text x="160" y="96" fill="#6b7280" font-size="8">PWR</text>
+  </svg>
+</div>
+{% endmacro %}
+
+{% macro hdmi_prep() %}
+<div class="help-wifi-prep">
+  <img src="/static/help/hdmi-prep.png" alt="Select HDMI input on the TV">
+  <p class="help-wifi-prep-en">TV remote · Input / Source · HDMI</p>
+  <p class="help-wifi-prep-kn">TV ರಿಮೋಟ್ · ಇನ್‌ಪುಟ್ / ಸೋರ್ಸ್ · HDMI</p>
+</div>
+{% endmacro %}
+
+{% macro pack_card(s) %}
+<div class="help-plan help-pack">
+  <p class="help-plan-kicker">Your Hathway pack · ನಿಮ್ಮ ಪ್ಯಾಕ್</p>
+  {% if s.pack_name %}
+  <p class="help-plan-mbps">{{ s.pack_name }}</p>
+  {% else %}
+  <p class="help-plan-name">Hathway cable TV</p>
+  {% endif %}
+  {% if s.expiry_label %}
+  <p class="help-plan-name">Renewal date · {{ s.expiry_label }}</p>
+  {% endif %}
+  {% if s.stb_id %}<p class="help-pack-stb">STB {{ s.stb_id }}</p>{% endif %}
+</div>
+{% endmacro %}

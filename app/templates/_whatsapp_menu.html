@@ -1,15 +1,19 @@
 {% from "_wa_icon.html" import wa_icon %}
 {% from "_wa_send_now.html" import wa_send_now_item, wa_menu_divider %}
 {% macro whatsapp_menu(name, phone, provider=None, providers_csv=None, compact=false, label="WhatsApp", customer_id=None, expiry=None) %}
-{% set prov = provider or ((providers_csv or "").split(",")[0]|trim if providers_csv else "") %}
 {% set csv = providers_csv %}
+{% set first = ((csv or "").split(",")[0]|trim if csv else "") %}
+{% set prov = provider if provider else ('hathway' if 'hathway' in (csv or '') else first) %}
 {% set wa_payment = whatsapp_renew_followup_url(name, phone, prov, csv) %}
 {% set wa_renewal = whatsapp_expired_url(name, phone, prov, csv, expiry) %}
 {% set wa_confirm = payment_received_whatsapp_url(name, phone, prov, csv) %}
 {% set has_rt = prov == 'railtel' or 'railtel' in (csv or '') %}
+{% set has_hw = prov == 'hathway' or 'hathway' in (csv or '') %}
 {% set wa_line = whatsapp_line_help_url(name, phone) if has_rt else none %}
-{% set send_now = wa_auto_send and customer_id and (wa_payment or wa_renewal or wa_confirm or wa_line) %}
-{% if wa_payment or wa_renewal or wa_confirm or wa_line %}
+{% set wa_cable = whatsapp_cable_help_url(name, phone) if has_hw else none %}
+{% set wa_google = whatsapp_google_review_url(name, phone, prov, csv) %}
+{% set send_now = wa_auto_send and customer_id and (wa_payment or wa_renewal or wa_confirm or wa_line or wa_cable) %}
+{% if wa_payment or wa_renewal or wa_confirm or wa_line or wa_cable or wa_google %}
 <details class="wa-menu{% if compact %} wa-menu-compact wa-menu-icon{% endif %}">
   <summary class="wa-menu-toggle" title="WhatsApp this customer"{% if compact %} aria-label="WhatsApp"{% endif %}>
     {{ wa_icon(16) }}{% if not compact %} {{ label }}{% endif %}
@@ -20,26 +24,37 @@
     {{ wa_send_now_item(customer_id, "expired", "Renewal reminder") }}
     {{ wa_send_now_item(customer_id, "payment", "Payment confirmation") }}
     {% if wa_line %}{{ wa_send_now_item(customer_id, "line_help", "Line down helper") }}{% endif %}
+    {% if wa_cable %}{{ wa_send_now_item(customer_id, "cable_help", "STB not working") }}{% endif %}
     {{ wa_menu_divider("Edit in WhatsApp first") }}
     {% endif %}
     {% if wa_payment %}
-    <a class="wa-menu-item" href="{{ wa_payment }}" target="_blank" rel="noopener">
+    <a class="wa-menu-item" href="{{ wa_payment }}">
       <span class="wa-menu-item-label">Payment reminder</span>
     </a>
     {% endif %}
     {% if wa_renewal %}
-    <a class="wa-menu-item" href="{{ wa_renewal }}" target="_blank" rel="noopener">
+    <a class="wa-menu-item" href="{{ wa_renewal }}">
       <span class="wa-menu-item-label">Renewal reminder</span>
     </a>
     {% endif %}
     {% if wa_confirm %}
-    <a class="wa-menu-item" href="{{ wa_confirm }}" target="_blank" rel="noopener">
+    <a class="wa-menu-item" href="{{ wa_confirm }}">
       <span class="wa-menu-item-label">Payment confirmation</span>
     </a>
     {% endif %}
     {% if wa_line %}
-    <a class="wa-menu-item" href="{{ wa_line }}" target="_blank" rel="noopener">
+    <a class="wa-menu-item" href="{{ wa_line }}">
       <span class="wa-menu-item-label">Line down helper</span>
+    </a>
+    {% endif %}
+    {% if wa_cable %}
+    <a class="wa-menu-item" href="{{ wa_cable }}">
+      <span class="wa-menu-item-label">STB not working</span>
+    </a>
+    {% endif %}
+    {% if wa_google %}
+    <a class="wa-menu-item" href="{{ wa_google }}">
+      <span class="wa-menu-item-label">Ask Google review</span>
     </a>
     {% endif %}
   </div>

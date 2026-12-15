@@ -1508,21 +1508,24 @@ def _live_extras(job: dict) -> dict | None:
         acc = _ott_portal_account(int(job["connection_id"]))
         if acc:
             return {"portal_account_id": acc}
-    if (
-        provider == "railtel"
-        and job.get("action") == "download_bill"
-        and job.get("connection_id")
-    ):
+    if provider == "railtel" and job.get("connection_id"):
         with connection() as conn:
             row = conn.execute(
-                "SELECT c.name FROM connections cn "
+                "SELECT c.name, c.phone FROM connections cn "
                 "JOIN customers c ON c.id = cn.customer_id WHERE cn.id = ?",
                 (int(job["connection_id"]),),
             ).fetchone()
-        return {
-            "customer_name": (row["name"] if row else "") or "",
-            "output_dir": str(settings.railtel_invoice_dir),
-        }
+        if job.get("action") == "download_bill":
+            return {
+                "customer_name": (row["name"] if row else "") or "",
+                "output_dir": str(settings.railtel_invoice_dir),
+            }
+        if job.get("action") == "status":
+            phone = re.sub(r"\D", "", (row["phone"] if row else "") or "")
+            if phone.startswith("91") and len(phone) >= 12:
+                phone = phone[-10:]
+            if len(phone) == 10:
+                return {"extra_candidates": [phone]}
     return None
 
 
@@ -1626,8 +1629,10 @@ def _apply_connection_status_update(
         bool(raw.get("hathway_no_package")) or not (result.plan_name or "").strip()
     )
     if provider == "railtel" and not is_railtel_term and provider_expiry and prev_exp:
-        # My Subscribers can lag a renewal done here by a few minutes; keep the newer date.
-        if prev_exp > provider_expiry:
+        # My Subscribers can lag after a renew here — keep the newer local date only
+        # while the portal still looks unexpired. If the row is red / past, trust portal.
+        portal_still_live = _portal_says_active(provider, raw) and provider_expiry >= today()
+        if prev_exp > provider_expiry and portal_still_live:
             provider_expiry = prev_exp
             exp_s = provider_expiry.strftime("%Y-%m-%d")
     if no_package and prev_exp and prev_exp >= today():
@@ -1688,6 +1693,18 @@ def _apply_connection_status_update(
     ):
         conn.execute(
             "UPDATE connections SET status = 'active', updated_at = ? WHERE id = ?",
+            (stamp, conn_row["id"]),
+        )
+    elif (
+        provider == "railtel"
+        and not is_railtel_term
+        and new_exp
+        and new_exp < today()
+        and not portal_active
+        and (conn_row["status"] or "") in ("active", "suspended")
+    ):
+        conn.execute(
+            "UPDATE connections SET status = 'inactive', updated_at = ? WHERE id = ?",
             (stamp, conn_row["id"]),
         )
     repo.sync_customer_account_status(conn, int(conn_row["customer_id"]))

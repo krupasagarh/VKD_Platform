@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="{% if field_duty_on %}#14532d{% else %}#0a0a0a{% endif %}">
   <title>{% block title %}VK Digital{% endblock %}</title>
-  <link rel="stylesheet" href="/static/v2/app.css?v=flash5s">
+  <link rel="stylesheet" href="/static/v2/app.css?v=kalp1">
   <link rel="icon" href="/static/favicon.png?v=1">
   <style>
     .v2-action-bar { display: flex; align-items: stretch; gap: 6px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
@@ -78,6 +78,7 @@
       <a class="v2-led v2-led-renew" href="/jobs/{{ rj.id }}" title="Renewal / job in process"></a>
       {% endif %}
       {% if nav.wa_confirms %}<a class="v2-led v2-led-wa" href="/v2/wa-confirmations" title="WhatsApp confirmation waiting"></a>{% endif %}
+      {% if nav.expiry_reminders %}<a class="v2-led v2-led-wa" href="/v2/expiry-reminders" title="Expiry reminders waiting"></a>{% endif %}
       {% if nav.complaints_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
       {% if nav.complaints_fixed_new %}<span class="v2-led v2-led-fixed" title="Complaint just solved"></span>{% endif %}
     </span>
@@ -85,6 +86,17 @@
   </div>
   {% endif %}
 
+  {% if railtel_portal_override == 'speedfirst' and can('providers') %}
+  <div class="v2-flash v2-flash-warn">
+    <div>
+      Speedfirst login is on for wallet / sync / online.
+      <form class="inline-form" method="post" action="/settings/railtel-portal-override" style="display:inline">
+        <input type="hidden" name="next" value="{{ request.url.path }}">
+        <button type="submit" class="v2-action" style="height:28px;min-height:28px;padding:0 10px;margin-left:6px">Back to VK Digital</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
   {% if flash %}
   <div class="v2-flash v2-flash-{{ flash_level }} js-auto-flash">
     <div>{{ flash }}</div>
@@ -97,24 +109,7 @@
   </div>
   {% endif %}
   {% if whatsapp_auto_open and whatsapp_open_url %}
-  <script>
-  (function () {
-    var url = {{ whatsapp_open_url|tojson }};
-    if (!url) return;
-    try {
-      var key = "vk-wa-open:" + url;
-      if (sessionStorage.getItem(key)) return;
-      sessionStorage.setItem(key, "1");
-    } catch (err) {}
-    setTimeout(function () {
-      var link = document.querySelector(".v2-flash a.wa-btn, .flash-wa-row a.wa-btn");
-      if (link) { link.click(); return; }
-      var opened = null;
-      try { opened = window.open(url, "_blank", "noopener"); } catch (err) {}
-      if (!opened) window.location.href = url;
-    }, 400);
-  })();
-  </script>
+  <script>window.VK_WA_OPEN = {{ whatsapp_open_url|tojson }};</script>
   {% endif %}
 
   {% block content %}{% endblock %}
@@ -122,7 +117,7 @@
 
 {% include "v2/_nav.html" %}
 
-<script src="/static/field.js?v=flash5s"></script>
+<script src="/static/field.js?v=waapp1"></script>
 {% block extra_js %}{% endblock %}
 <script>
 (function () {

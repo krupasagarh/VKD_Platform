@@ -121,8 +121,18 @@ def sync_railtel_subscribers(conn: sqlite3.Connection, rows: list[dict], stamp: 
         if cur_row:
             local_exp = parse_date(cur_row["expiry_date"])
             portal_exp = parse_date(apply_expiry)
-            # My Subscribers can lag after a recent renew — never downgrade a newer local date.
-            if local_exp and (portal_exp is None or local_exp > portal_exp):
+            portal_clearly_expired = bool(
+                is_red
+                or portal_status in {"inactive", "expired", "suspended"}
+                or (portal_exp is not None and portal_exp < ref)
+            )
+            # My Subscribers can lag after a renew — keep newer local only while
+            # the portal row is not clearly expired/red.
+            if (
+                local_exp
+                and not portal_clearly_expired
+                and (portal_exp is None or local_exp > portal_exp)
+            ):
                 apply_expiry = fmt_date(local_exp)
                 if sub_exp is None:
                     apply_status = "active" if local_exp >= ref else "inactive"
@@ -255,7 +265,14 @@ def import_portal_subscribers(
             portal_exp = parse_date(fields["apply_expiry"])
             apply_expiry = fields["apply_expiry"]
             apply_status = fields["apply_status"]
-            if local_exp and (portal_exp is None or local_exp > portal_exp):
+            portal_clearly_expired = apply_status == "inactive" or (
+                portal_exp is not None and portal_exp < today()
+            )
+            if (
+                local_exp
+                and not portal_clearly_expired
+                and (portal_exp is None or local_exp > portal_exp)
+            ):
                 apply_expiry = fmt_date(local_exp)
                 apply_status = "active" if local_exp >= today() else "inactive"
 

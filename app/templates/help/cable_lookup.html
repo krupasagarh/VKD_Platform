@@ -1,0 +1,72 @@
+{% extends "help/base.html" %}
+{% from "help/_bi.html" import bi_title %}
+{% from "help/_stb.html" import hdmi_prep %}
+{% block title %}STB not working? · ಸೆಟ್ ಟಾಪ್ ಬಾಕ್ಸ್{% endblock %}
+
+{% block content %}
+<section class="pay-card help-hero help-hero-compact">
+  {{ bi_title("ಸೆಟ್ ಟಾಪ್ ಬಾಕ್ಸ್ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲವೇ?", "STB not working?") }}
+</section>
+
+<section class="help-guide" aria-label="How we help">
+  <p class="help-guide-head">How we help · ಹೇಗೆ ಸಹಾಯ</p>
+  <div class="help-guide-grid">
+    <a class="help-step" href="#phone">
+      <span class="help-step-n">1</span>
+      <img src="/static/help/step-tv-screen.png" alt="">
+      <span class="help-step-en">What is on the TV?</span>
+      <span class="help-step-kn">TVಯಲ್ಲಿ ಏನು ಕಾಣುತ್ತಿದೆ?</span>
+    </a>
+    <div class="help-step">
+      <span class="help-step-n">2</span>
+      <img src="/static/help/step-stb-led.png" alt="">
+      <span class="help-step-en">LED on the STB</span>
+      <span class="help-step-kn">STBಯಲ್ಲಿ LED</span>
+    </div>
+    <div class="help-step">
+      <span class="help-step-n">3</span>
+      <img src="/static/help/step-hdmi.png" alt="">
+      <span class="help-step-en">HDMI on the TV</span>
+      <span class="help-step-kn">TVಯಲ್ಲಿ HDMI</span>
+    </div>
+    <div class="help-step">
+      <span class="help-step-n">4</span>
+      <img src="/static/help/step-stb-visit.png" alt="">
+      <span class="help-step-en">Restart or technician visit</span>
+      <span class="help-step-kn">ರಿಸ್ಟಾರ್ಟ್ / ಭೇಟಿ</span>
+    </div>
+  </div>
+  {{ hdmi_prep() }}
+</section>
+
+{% if error %}
+<section class="pay-card pay-alert">
+  {{ error }}
+  {% if other_href %}
+  <p style="margin:10px 0 0"><a href="{{ other_href }}">{{ other_label or 'Other help' }}</a></p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="pay-card help-lookup-card" id="phone">
+  <form method="post" action="/help/cable_tv_check" class="pay-form help-lookup-form">
+    <div class="help-phone-row">
+      <label class="pay-label" for="phone">
+        Registered mobile
+        <span class="help-kn-inline">ನೋಂದಾಯಿತ ಮೊಬೈಲ್</span>
+      </label>
+      <input class="pay-input pay-input-phone" id="phone" name="phone" type="tel"
+             inputmode="tel" autocomplete="tel"
+             placeholder="10-digit number" value="{{ phone or '' }}" required autofocus>
+    </div>
+    <button type="submit" class="pay-btn pay-btn-primary pay-btn-wide help-lookup-btn">
+      Check my connection
+      <span class="help-kn-inline">· ಕನೆಕ್ಷನ್ ಪರಿಶೀಲಿಸಿ</span>
+    </button>
+  </form>
+</section>
+{% endblock %}
+
+{% block footer %}
+<a href="/help">← All help · ಎಲ್ಲಾ ಸಹಾಯ</a>
+{% endblock %}

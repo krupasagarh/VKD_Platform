@@ -17,202 +17,305 @@
 {% endblock %}
 
 {% block content %}
-<div class="v2-menu-list">
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Quick check</div>
-    <a class="v2-menu-item" href="/v2/railtel-check">
-      <span>Railtel status check</span>
-      <span class="sub">Phone or Railtel ID · online now?</span>
-    </a>
-    <a class="v2-menu-item" href="/help/line">
-      <span>Line down helper</span>
-      <span class="sub">Red light? Reboot? Auto ticket</span>
-    </a>
-  </div>
-  {% if can('customers_view') or can('payments') or can('portal_actions') %}
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Customers</div>
-    {% if not fixed_provider or fixed_provider == 'railtel' %}
-    <a class="v2-menu-item" href="/v2/expiring-today?when=term_month&provider=railtel">
-      <span>Railtel term renewals</span>
-      <span class="sub">x3 · x6 · x10 · this month</span>
-    </a>
-    {% endif %}
-    <a class="v2-menu-item" href="/v2/expiring-today">
-      <span>Expiring today</span>
-      <span class="sub">{% if fixed_provider %}{{ provider_labels.get(fixed_provider, fixed_provider)|capitalize }} · tonight{% else %}All providers · tonight{% endif %}</span>
-    </a>
-    {% if not fixed_provider or fixed_provider == 'hathway' %}
-    <a class="v2-menu-item" href="/stbs/expiry-report">
-      <span>Hathway expiry report</span>
-      <span class="sub">PlanExpiry sheet · count by day</span>
-    </a>
-    {% endif %}
-    <a class="v2-menu-item" href="/v2/expiring-today?when=1d">
-      <span>Expired follow-up</span>
-      <span class="sub">1d · 2d · 7d+ late</span>
-    </a>
-    <a class="v2-menu-item" href="/v2/expiring-today?when=all{% if fixed_provider %}&provider={{ fixed_provider }}{% endif %}">
-      <span>Expired</span>
-      <span class="sub">All expired, not renewed · Hathway · Railtel · ANT · SmartPlay</span>
-    </a>
-    {% if can('packages') %}
-    <a class="v2-menu-item" href="/packages">
-      <span>Plans</span>
-      <span class="sub">Packages catalog</span>
-    </a>
-    {% endif %}
-    {% if is_admin %}
-    <a class="v2-menu-item" href="/estimates">
-      <span>New customer estimate</span>
-      <span class="sub">Quote, follow up and revise for people not yet in the list</span>
-    </a>
-    {% endif %}
-  </div>
-  {% elif can('packages') %}
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Customers</div>
-    <a class="v2-menu-item" href="/packages">
-      <span>Plans</span>
-      <span class="sub">Packages catalog</span>
-    </a>
-  </div>
+{% set show_expiry = can('customers_view') or can('payments') or can('portal_actions') %}
+{% set show_hathway = show_expiry and (not fixed_provider or fixed_provider == 'hathway') %}
+{% set show_railtel_online = can('providers') and fixed_provider != 'hathway' %}
+{% set show_offline = (request.state.agent or {}).get('role') == 'admin' %}
+{% set show_collections = can('payments') or can('bills') or can('customers_view') or can('complaints') or can('agents') %}
+{% set show_renewals = show_expiry or can('payments') or show_hathway %}
+{% set show_outreach = is_admin or can('complaints') %}
+{% set show_field = is_admin or can('portal_actions') or can('inventory') or (can('complaints') and fixed_provider != 'railtel') %}
+<div class="v2-menu-list" data-menu-fold-ver="wf1">
+  {# ---- 1. Quick check & diagnostics ---- #}
+  <details class="v2-menu-group" data-fold-key="quick" open>
+    <summary class="v2-menu-group-title">
+      <span>Quick check &amp; diagnostics</span>
+      <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-menu-group-body">
+      <a class="v2-menu-item" href="/v2/railtel-check">
+        <span>Railtel status check</span>
+        <span class="sub">Phone or Railtel ID · online now?</span>
+      </a>
+      <a class="v2-menu-item" href="/help/railtel_check">
+        <span>Railtel line helper</span>
+        <span class="sub">Red light? Reboot? Auto ticket</span>
+      </a>
+      <a class="v2-menu-item" href="/help/cable_tv_check">
+        <span>Hathway STB helper</span>
+        <span class="sub">Screen, LED, HDMI · Auto ticket</span>
+      </a>
+      {% if show_offline %}
+      <a class="v2-menu-item" href="/offline">
+        <span>Offline AI analyzer</span>
+        <span class="sub">Who is offline &amp; why</span>
+      </a>
+      {% endif %}
+      {% if show_railtel_online %}
+      <a class="v2-menu-item" href="/v2/railtel-online">
+        <span>Railtel online (live)</span>
+        <span class="sub">dash.php · name + duration</span>
+      </a>
+      {% endif %}
+    </div>
+  </details>
+
+  {# ---- 2. Collections & payments ---- #}
+  {% if show_collections %}
+  <details class="v2-menu-group" data-fold-key="collections" open>
+    <summary class="v2-menu-group-title">
+      <span>Collections &amp; payments</span>
+      <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-menu-group-body">
+      {% if can('payments') or can('customers_view') %}
+      <a class="v2-menu-item" href="/v2/collect-cash">
+        <span>Collect cash</span>
+        <span class="sub">Search name or phone · Railtel too · no list</span>
+      </a>
+      {% endif %}
+      {% if can('payments') %}
+      <a class="v2-menu-item" href="/v2/pay-qr">
+        <span>Customer pay QR{% if nav.pay_portal_open %} ({{ nav.pay_portal_open }}){% endif %}</span>
+        <span class="sub">Shop sticker · pending UPI</span>
+      </a>
+      <a class="v2-menu-item" href="/v2/unpaid-renewals">
+        <span>Unpaid renewals{% if nav.unpaid_renewals %} ({{ nav.unpaid_renewals }}){% endif %}</span>
+        <span class="sub">Renewed this month, not paid</span>
+      </a>
+      <a class="v2-menu-item" href="/payments/follow-up">
+        <span>Payment follow-up{% if nav.followups %} ({{ nav.followups }}){% endif %}</span>
+        <span class="sub">Classic view</span>
+      </a>
+      <a class="v2-menu-item" href="/payments">
+        <span>Payments</span>
+        <span class="sub">Today's collections</span>
+      </a>
+      {% endif %}
+      {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
+      <a class="v2-menu-item" href="/settlements">
+        <span>Settlements</span>
+        <span class="sub">Cash / UPI handover &amp; expenses</span>
+      </a>
+      {% endif %}
+      {% if can('bills') %}
+      <a class="v2-menu-item" href="/bills">
+        <span>Bills</span>
+        <span class="sub">Ledger &amp; checker</span>
+      </a>
+      {% endif %}
+    </div>
+  </details>
   {% endif %}
 
-  {% if can('payments') or can('bills') or can('complaints') or can('agents') or can('customers_view') %}
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Money</div>
-    {% if can('payments') or can('customers_view') %}
-    <a class="v2-menu-item" href="/v2/collect-cash">
-      <span>Collect cash</span>
-      <span class="sub">Search name or phone · Railtel too · no list</span>
-    </a>
-    {% endif %}
-    {% if can('payments') %}
-    <a class="v2-menu-item" href="/v2/unpaid-renewals">
-      <span>Unpaid renewals{% if nav.unpaid_renewals %} ({{ nav.unpaid_renewals }}){% endif %}</span>
-      <span class="sub">Renewed this month, not paid</span>
-    </a>
-    <a class="v2-menu-item" href="/v2/advance-renewals">
-      <span>Advance renewals</span>
-      <span class="sub">Hathway · paid early · auto after expiry</span>
-    </a>
-    <a class="v2-menu-item" href="/v2/advance-paid">
-      <span>Advance paid</span>
-      <span class="sub">Expired with credit on account</span>
-    </a>
-    <a class="v2-menu-item" href="/v2/pay-qr">
-      <span>Customer pay QR{% if nav.pay_portal_open %} ({{ nav.pay_portal_open }}){% endif %}</span>
-      <span class="sub">Shop sticker · pending UPI</span>
-    </a>
-    <a class="v2-menu-item" href="/payments/follow-up">
-      <span>Payment follow-up{% if nav.followups %} ({{ nav.followups }}){% endif %}</span>
-      <span class="sub">Classic view</span>
-    </a>
-    <a class="v2-menu-item" href="/payments">
-      <span>Payments</span>
-      <span class="sub">Today's collections</span>
-    </a>
-    {% endif %}
-    {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
-    <a class="v2-menu-item" href="/settlements">
-      <span>Settlements</span>
-      <span class="sub">Cash / UPI handover &amp; expenses</span>
-    </a>
-    {% endif %}
-    {% if is_admin %}
-    <a class="v2-menu-item" href="/v2/wa-confirmations">
-      <span>WhatsApp confirmation{% if nav.wa_confirms %} ({{ nav.wa_confirms }}){% endif %}</span>
-      <span class="sub">Renewals done · send from phone or laptop</span>
-    </a>
-    <a class="v2-menu-item" href="/fin_analysis">
-      <span>Fin-A</span>
-      <span class="sub">This month · Railtel · Hathway</span>
-    </a>
-    {% endif %}
-    {% if can('bills') %}
-    <a class="v2-menu-item" href="/bills">
-      <span>Bills</span>
-      <span class="sub">Ledger &amp; checker</span>
-    </a>
-    {% endif %}
-  </div>
+  {# ---- 3. Renewals & expiry ---- #}
+  {% if show_renewals %}
+  <details class="v2-menu-group" data-fold-key="renewals">
+    <summary class="v2-menu-group-title">
+      <span>Renewals &amp; expiry</span>
+      <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-menu-group-body">
+      {% if show_expiry %}
+      <a class="v2-menu-item" href="/v2/expiring-today">
+        <span>Expiring today</span>
+        <span class="sub">{% if fixed_provider %}{{ provider_labels.get(fixed_provider, fixed_provider)|capitalize }} · tonight{% else %}All providers · tonight{% endif %}</span>
+      </a>
+      <a class="v2-menu-item" href="/v2/expiring-today?when=1d">
+        <span>Expired follow-up</span>
+        <span class="sub">1d · 2d · 7d+ late</span>
+      </a>
+      <a class="v2-menu-item" href="/v2/expiring-today?when=all{% if fixed_provider %}&provider={{ fixed_provider }}{% endif %}">
+        <span>Expired</span>
+        <span class="sub">All expired, not renewed · Hathway · Railtel · ANT · SmartPlay</span>
+      </a>
+      {% if not fixed_provider or fixed_provider == 'railtel' %}
+      <a class="v2-menu-item" href="/v2/expiring-today?when=term_month&provider=railtel">
+        <span>Railtel term renewals</span>
+        <span class="sub">x3 · x6 · x10 · this month</span>
+      </a>
+      {% endif %}
+      {% endif %}
+      {% if can('payments') %}
+      <a class="v2-menu-item" href="/v2/advance-renewals">
+        <span>Advance renewals</span>
+        <span class="sub">Hathway · paid early · auto after expiry</span>
+      </a>
+      <a class="v2-menu-item" href="/v2/advance-paid">
+        <span>Advance paid</span>
+        <span class="sub">Expired with credit on account</span>
+      </a>
+      {% endif %}
+      {% if show_hathway %}
+      <a class="v2-menu-item" href="/stbs/expiry-report">
+        <span>Hathway expiry report</span>
+        <span class="sub">PlanExpiry sheet · count by day</span>
+      </a>
+      {% endif %}
+    </div>
+  </details>
   {% endif %}
 
-  {% if can('portal_actions') or can('providers') or can('complaints') %}
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Operations</div>
-    {% if can('portal_actions') %}
-    <a class="v2-menu-item" href="/jobs">
-      <span>Provider jobs</span>
-      <span class="sub">{% if nav.jobs_otp %}OTP needed{% elif nav.jobs_running %}Portal busy{% else %}Queue{% endif %}</span>
-    </a>
-    {% endif %}
-    {% if can('providers') and fixed_provider != 'hathway' %}
-    <a class="v2-menu-item" href="/v2/railtel-online">
-      <span>Railtel online (live)</span>
-      <span class="sub">dash.php · name + duration</span>
-    </a>
-    <a class="v2-menu-item" href="/providers">
-      <span>Providers</span>
-      <span class="sub">Wallet &amp; sync</span>
-    </a>
-    {% endif %}
-    {% if can('complaints') %}
-    <a class="v2-menu-item" href="/complaints">
-      <span>Complaints</span>
-      <span class="sub">{% if nav.complaints_open %}{{ nav.complaints_open }} open{% else %}All clear{% endif %}</span>
-    </a>
-    {% endif %}
-    {% if can('complaints') and fixed_provider != 'railtel' %}
-    <a class="v2-menu-item" href="/hathway-network">
-      <span>Hathway network</span>
-      <span class="sub">Nodes, taps &amp; customers</span>
-    </a>
-    {% endif %}
-    {% if (request.state.agent or {}).get('role') == 'admin' %}
-    <a class="v2-menu-item" href="/offline">
-      <span>Offline AI analyzer</span>
-      <span class="sub">Who is offline &amp; why</span>
-    </a>
-    {% endif %}
-    {% if is_admin %}
-    <a class="v2-menu-item" href="/field">
-      <span>Field</span>
-      <span class="sub">Today's map &amp; collections</span>
-    </a>
-    {% endif %}
-  </div>
+  {# ---- 4. Customer outreach & leads ---- #}
+  {% if show_outreach %}
+  <details class="v2-menu-group" data-fold-key="outreach">
+    <summary class="v2-menu-group-title">
+      <span>Customer outreach &amp; leads</span>
+      <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-menu-group-body">
+      {% if is_admin %}
+      <a class="v2-menu-item" href="/v2/expiry-reminders">
+        <span>Expiry reminders{% if nav.expiry_reminders %} ({{ nav.expiry_reminders }}){% endif %}</span>
+        <span class="sub">Tonight, 1 day, 2 days · send one by one</span>
+      </a>
+      <a class="v2-menu-item" href="/v2/wa-confirmations">
+        <span>WhatsApp confirmation{% if nav.wa_confirms %} ({{ nav.wa_confirms }}){% endif %}</span>
+        <span class="sub">Renewals done · send from phone or laptop</span>
+      </a>
+      <a class="v2-menu-item" href="/estimates">
+        <span>New customer estimate</span>
+        <span class="sub">Quote, follow up and revise for people not yet in the list</span>
+      </a>
+      {% endif %}
+      {% if can('complaints') %}
+      <a class="v2-menu-item" href="/complaints">
+        <span>Complaints</span>
+        <span class="sub">{% if nav.complaints_open %}{{ nav.complaints_open }} open{% else %}All clear{% endif %}</span>
+      </a>
+      {% endif %}
+    </div>
+  </details>
   {% endif %}
 
-  {% if can('inventory') %}
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Stock</div>
-    <a class="v2-menu-item" href="/inventory">
-      <span>Inventory</span>
-      <span class="sub">On hand · log used items</span>
-    </a>
-  </div>
+  {# ---- 5. Field & network operations ---- #}
+  {% if show_field %}
+  <details class="v2-menu-group" data-fold-key="field">
+    <summary class="v2-menu-group-title">
+      <span>Field &amp; network operations</span>
+      <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-menu-group-body">
+      {% if is_admin %}
+      <a class="v2-menu-item" href="/field">
+        <span>Field</span>
+        <span class="sub">Today's map &amp; collections</span>
+      </a>
+      <a class="v2-menu-item" href="/v2/todo">
+        <span>ToDo</span>
+        <span class="sub">Tasks, ETA, priority · admin only</span>
+      </a>
+      {% endif %}
+      {% if can('complaints') and fixed_provider != 'railtel' %}
+      <a class="v2-menu-item" href="/hathway-network">
+        <span>Hathway network</span>
+        <span class="sub">Nodes, taps &amp; customers</span>
+      </a>
+      {% endif %}
+      {% if can('portal_actions') %}
+      <a class="v2-menu-item" href="/jobs">
+        <span>Provider jobs</span>
+        <span class="sub">{% if nav.jobs_otp %}OTP needed{% elif nav.jobs_running %}Portal busy{% else %}Queue{% endif %}</span>
+      </a>
+      {% endif %}
+      {% if can('inventory') %}
+      <a class="v2-menu-item" href="/inventory">
+        <span>Inventory</span>
+        <span class="sub">On hand · log used items</span>
+      </a>
+      {% endif %}
+    </div>
+  </details>
   {% endif %}
 
-  <div class="v2-menu-group">
-    <div class="v2-menu-group-title">Settings</div>
-    {% if can('activity') %}
-    <a class="v2-menu-item" href="/activity">
-      <span>Activity log</span>
-      <span class="sub">What changed</span>
-    </a>
-    {% endif %}
-    {% if can('agents') or can('bix_sync') %}
-    <a class="v2-menu-item" href="/settings">
-      <span>Settings</span>
-      <span class="sub">Agents, UPI, Bix &amp; Hathway expiry</span>
-    </a>
-    {% endif %}
-    <a class="v2-menu-item" href="/v2/classic">
-      <span>Switch to classic desktop UI</span>
-      <span class="sub">Full tables and dashboard</span>
-    </a>
-  </div>
+  {# ---- 6. Catalog, finance & settings ---- #}
+  <details class="v2-menu-group" data-fold-key="catalog">
+    <summary class="v2-menu-group-title">
+      <span>Catalog, finance &amp; settings</span>
+      <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
+    </summary>
+    <div class="v2-menu-group-body">
+      {% if can('packages') %}
+      <a class="v2-menu-item" href="/packages">
+        <span>Plans</span>
+        <span class="sub">Packages catalog</span>
+      </a>
+      {% endif %}
+      {% if can('providers') and fixed_provider != 'hathway' %}
+      <a class="v2-menu-item" href="/providers">
+        <span>Providers</span>
+        <span class="sub">Wallet &amp; sync</span>
+      </a>
+      {% endif %}
+      {% if is_admin %}
+      <a class="v2-menu-item" href="/fin_analysis">
+        <span>Fin-A</span>
+        <span class="sub">This month · Railtel · Hathway</span>
+      </a>
+      {% endif %}
+      {% if can('providers') and (not fixed_provider or fixed_provider == 'railtel') %}
+      <form class="v2-menu-toggle" method="post" action="/settings/railtel-portal-override">
+        <input type="hidden" name="next" value="/v2/menu">
+        <label class="v2-menu-toggle-row">
+          <span class="v2-menu-toggle-copy">
+            <span class="v2-menu-toggle-title">Speedfirst login</span>
+            <span class="sub">Temporary · wallet / sync / online · default is VK Digital</span>
+          </span>
+          <input type="checkbox" name="speedfirst" value="1"
+                 {% if railtel_portal_override == 'speedfirst' %}checked{% endif %}
+                 onchange="this.form.submit()">
+        </label>
+      </form>
+      {% endif %}
+      {% if can('activity') %}
+      <a class="v2-menu-item" href="/activity">
+        <span>Activity log</span>
+        <span class="sub">What changed</span>
+      </a>
+      {% endif %}
+      {% if can('agents') or can('bix_sync') %}
+      <a class="v2-menu-item" href="/settings">
+        <span>Settings</span>
+        <span class="sub">Agents, UPI, Bix &amp; Hathway expiry</span>
+      </a>
+      {% endif %}
+      <a class="v2-menu-item" href="/v2/classic">
+        <span>Switch to classic desktop UI</span>
+        <span class="sub">Full tables and dashboard</span>
+      </a>
+    </div>
+  </details>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  var list = document.querySelector(".v2-menu-list[data-menu-fold-ver]");
+  if (!list) return;
+  var ver = list.getAttribute("data-menu-fold-ver") || "wf1";
+  var prefix = "v2-menu-" + ver + "-";
+  // Drop older accordion keys from prior menu layouts.
+  try {
+    var drop = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf("v2-menu-") === 0 && k.indexOf(prefix) !== 0) drop.push(k);
+    }
+    drop.forEach(function (k) { localStorage.removeItem(k); });
+  } catch (err) {}
+  list.querySelectorAll(".v2-menu-group[data-fold-key]").forEach(function (el) {
+    var key = prefix + el.getAttribute("data-fold-key");
+    try {
+      var saved = localStorage.getItem(key);
+      if (saved === "0") el.open = false;
+      else if (saved === "1") el.open = true;
+      // else keep server default (quick + collections open)
+    } catch (err) {}
+    el.addEventListener("toggle", function () {
+      try { localStorage.setItem(key, el.open ? "1" : "0"); } catch (err) {}
+    });
+  });
+})();
+</script>
 {% endblock %}

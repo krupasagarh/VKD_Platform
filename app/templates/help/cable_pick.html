@@ -1,0 +1,31 @@
+{% extends "help/base.html" %}
+{% from "help/_bi.html" import bi_title, bi_lead %}
+{% block title %}Which account? · ಯಾವ ಅಕೌಂಟ್?{% endblock %}
+
+{% block content %}
+<section class="pay-card help-hero">
+  {{ bi_title("ಯಾವ ಅಕೌಂಟ್?", "Which account?") }}
+  {{ bi_lead(
+    "ಈ ನಂಬರ್‌ಗೆ ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ಕೇಬಲ್ TV ಕನೆಕ್ಷನ್ ಇದೆ. ನಿಮ್ಮದನ್ನು ಆಯ್ಕೆ ಮಾಡಿ.",
+    "This number is on more than one cable TV connection. Select yours."
+  ) }}
+  <ul class="pay-pick-list">
+    {% for c in choices %}
+    <li>
+      <form method="post" action="/help/cable_tv_check">
+        <input type="hidden" name="phone" value="{{ phone }}">
+        <input type="hidden" name="customer_id" value="{{ c.id }}">
+        <button type="submit" class="pay-pick-item pay-pick-btn">
+          <span class="pay-pick-name">{{ c.label }}</span>
+          <span class="pay-pick-hint">{{ c.phone_hint }}</span>
+        </button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}
+
+{% block footer %}
+<a href="/help/cable_tv_check">← Try another number · ಬೇರೆ ನಂಬರ್</a>
+{% endblock %}

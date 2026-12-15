@@ -1,0 +1,116 @@
+{% extends "v2/base.html" %}
+{% set active = "home" %}
+{% block title %}Expiry reminders · VK Digital{% endblock %}
+
+{% block header %}
+<header class="v2-header">
+  <div class="v2-header-top">
+    <a class="v2-back" href="/v2/" aria-label="Back">←</a>
+    <div class="v2-header-main">
+      <div class="v2-route">Expiry reminders</div>
+      <div class="v2-subline">
+        {{ rows|length }} to send
+        · {{ when_labels.get(when, when) }}
+        {% if provider %} · {{ provider_labels.get(provider, provider) }}{% endif %}
+      </div>
+    </div>
+  </div>
+</header>
+{% endblock %}
+
+{% block content %}
+<p class="v2-page-note">
+  Pick a day and a provider, then tap one customer at a time. WhatsApp opens on this phone — you send it.
+  Nothing goes out automatically.
+</p>
+
+{% set prov_q = ('&provider=' ~ provider) if provider else '' %}
+<div class="v2-chips">
+  {% for key, _days, _kind, label in when_choices %}
+  <a href="/v2/expiry-reminders?when={{ key }}{{ prov_q }}"
+     class="v2-chip {% if when == key %}on{% endif %}">
+    {{ label }} {{ when_counts.get(key, 0) }}
+  </a>
+  {% endfor %}
+</div>
+<div class="v2-chips" style="padding-top:4px">
+  <a href="/v2/expiry-reminders?when={{ when }}"
+     class="v2-chip {% if not provider %}on{% endif %}">All</a>
+  {% for p in providers %}
+  <a href="/v2/expiry-reminders?when={{ when }}&provider={{ p }}"
+     class="v2-chip {% if provider == p %}on{% endif %}">
+    {{ provider_labels.get(p, p) }} {{ provider_counts.get(p, 0) }}
+  </a>
+  {% endfor %}
+</div>
+
+{% macro reminder_card(item) %}
+{% set extra = 'kind=' ~ item.kind ~ '&expiry=' ~ item.expiry_date ~ '&when=' ~ when ~ (( '&provider=' ~ provider) if provider else '') %}
+<article class="v2-card v2-card-customer">
+  <div class="v2-card-top">
+    <div class="v2-avatar" aria-hidden="true">{{ (item.customer_name or "?")[:1]|upper }}</div>
+    <div class="v2-card-info">
+      <h3 class="v2-card-name"><a href="/customers/{{ item.customer_id }}">{{ item.customer_name }}</a></h3>
+      <div class="v2-muted" style="font-size:12px">
+        {{ provider_labels.get(item.provider, item.provider or "Service") }}
+        {% if item.upstream_id %} · <span class="mono">{{ item.upstream_id }}</span>{% endif %}
+      </div>
+      {% if item.package_name %}<div class="v2-muted" style="font-size:12px">{{ item.package_name }}</div>{% endif %}
+    </div>
+    <div class="v2-card-timing">
+      <div class="v2-timing-pill">{{ item.when_label }}</div>
+      <div>{{ item.expiry_label }}</div>
+    </div>
+  </div>
+  <div class="v2-card-foot v2-card-foot--actions">
+    {% if item.has_phone %}
+    <div class="v2-action-bar">
+      <a class="v2-action v2-action-collect" href="{{ item.wa_url }}"
+         data-wa-mark="/v2/expiry-reminders/{{ item.connection_id }}/phone?{{ extra }}">This phone</a>
+      <form class="v2-inline-form" method="post"
+            action="/v2/expiry-reminders/{{ item.connection_id }}/skip?{{ extra }}">
+        <button class="v2-action v2-action-later" type="submit">Skip</button>
+      </form>
+    </div>
+    {% else %}
+    <div class="v2-muted" style="padding:8px 12px">No phone on this customer.
+      <a href="/customers/{{ item.customer_id }}">Add a number</a>
+    </div>
+    <form method="post" action="/v2/expiry-reminders/{{ item.connection_id }}/skip?{{ extra }}"
+          style="padding:0 12px 12px">
+      <button class="v2-action v2-action-later" type="submit">Skip</button>
+    </form>
+    {% endif %}
+  </div>
+</article>
+{% endmacro %}
+
+{% if rows %}
+<div class="v2-feed" style="padding-top:8px">
+  {% for item in rows %}{{ reminder_card(item) }}{% endfor %}
+</div>
+{% else %}
+<div class="v2-empty">
+  <h2>None in this filter</h2>
+  <p>Try another day or provider. Sent and skipped customers stay off the list.</p>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  document.querySelectorAll("[data-wa-mark]").forEach(function (link) {
+    link.addEventListener("click", function () {
+      var card = link.closest("article");
+      fetch(link.getAttribute("data-wa-mark"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "fetch", "Accept": "application/json" }
+      }).catch(function () {});
+      if (card) card.remove();
+    });
+  });
+})();
+</script>
+{% endblock %}

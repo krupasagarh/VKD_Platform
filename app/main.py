@@ -21,6 +21,8 @@ from .messaging import (
     expired_whatsapp_url,
     expiring_tonight_whatsapp_url,
     invoice_whatsapp_url,
+    cable_help_whatsapp_url,
+    google_review_whatsapp_url,
     line_help_whatsapp_url,
     payment_received_whatsapp_url,
     renew_followup_whatsapp_url,
@@ -153,6 +155,30 @@ def _whatsapp_line_help_filter(name, phone):
 
 
 templates.env.globals["whatsapp_line_help_url"] = _whatsapp_line_help_filter
+
+
+def _whatsapp_cable_help_filter(name, phone):
+    try:
+        return cable_help_whatsapp_url(name, phone)
+    except Exception:
+        log.exception("WhatsApp cable-help link failed for %r", name)
+        return None
+
+
+templates.env.globals["whatsapp_cable_help_url"] = _whatsapp_cable_help_filter
+
+
+def _whatsapp_google_review_filter(name, phone, provider=None, providers_csv=None):
+    try:
+        return google_review_whatsapp_url(
+            name, phone, provider, providers_csv=providers_csv
+        )
+    except Exception:
+        log.exception("WhatsApp Google-review link failed for %r", name)
+        return None
+
+
+templates.env.globals["whatsapp_google_review_url"] = _whatsapp_google_review_filter
 
 
 def _whatsapp_invoice_filter(name, phone, invoice_no, download_url, provider="railtel"):
@@ -296,6 +322,9 @@ async def lifespan(app: FastAPI):
     from .advance_auto_renew import start_scheduler as start_advance_auto_renew
 
     start_advance_auto_renew()
+    from .ops_schedule import start_scheduler as start_ops_schedule
+
+    start_ops_schedule()
     if settings.whatsapp_web_auto_send:
         import threading
 
@@ -325,9 +354,11 @@ async def lifespan(app: FastAPI):
     finally:
         from .expired_status_schedule import stop_expired_status_scheduler
         from .advance_auto_renew import stop_scheduler as stop_advance_auto_renew
+        from .ops_schedule import stop_scheduler as stop_ops_schedule
 
         stop_expired_status_scheduler()
         stop_advance_auto_renew()
+        stop_ops_schedule()
         job_queue.stop_worker()
         if settings.whatsapp_web_auto_send:
             from .whatsapp_send import close_whatsapp_session
@@ -435,14 +466,17 @@ def create_app() -> FastAPI:
             set_current_agent(None)
             set_fetch_request(False)
 
-    from .routes import api, hathway_net, line_help, lines, pages, pages_v2, pay_portal, rating  # imported here so templates are configured first
+    from .routes import api, hathway_net, line_help, lines, pages, pages_v2, pay_portal, rating, todo  # imported here so templates are configured first
+    from .brand import router as brand_router
 
     app.include_router(pages.router)
+    app.include_router(brand_router)
     app.include_router(line_help.router)
     app.include_router(lines.router)
     app.include_router(hathway_net.router)
     app.include_router(rating.router)
     app.include_router(pages_v2.router)
+    app.include_router(todo.router)
     app.include_router(pay_portal.router)
     app.include_router(api.router)
 

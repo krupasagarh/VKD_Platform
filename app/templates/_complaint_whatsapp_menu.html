@@ -8,7 +8,7 @@
   </summary>
   <div class="wa-menu-list">
     {% for link in links %}
-    <a class="wa-menu-item" href="{{ link.url }}" target="_blank" rel="noopener" title="{{ link.hint }}">
+    <a class="wa-menu-item" href="{{ link.url }}" title="{{ link.hint }}">
       <span class="wa-menu-item-label">{{ link.label }}</span>
       {% if link.hint %}<span class="wa-menu-item-hint">{{ link.hint }}</span>{% endif %}
     </a>

@@ -202,6 +202,54 @@ def point_for_connection(conn: sqlite3.Connection, connection_id: int) -> sqlite
     ).fetchone()
 
 
+def mappable_connection(conn: sqlite3.Connection, customer_id: int) -> sqlite3.Row | None:
+    """Prefer the live Railtel line; otherwise any live connection at this house."""
+    return conn.execute(
+        "SELECT id, provider FROM connections WHERE customer_id = ? "
+        "AND lower(COALESCE(status, '')) NOT IN ('terminated', 'inactive') "
+        "ORDER BY CASE provider WHEN 'railtel' THEN 0 ELSE 1 END, id LIMIT 1",
+        (int(customer_id),),
+    ).fetchone()
+
+
+def map_on_close(
+    conn: sqlite3.Connection,
+    *,
+    customer_id: int,
+    line_id: int | None,
+    pole_tag: str = "",
+) -> str:
+    """On ticket close: hang this house on a cable line when the agent picks one."""
+    pole = (pole_tag or "").strip()
+    if not line_id:
+        return ""
+    line = get_line(conn, int(line_id))
+    if line is None:
+        return ""
+    cn = mappable_connection(conn, customer_id)
+    if cn is None:
+        return ""
+    existing = point_for_connection(conn, int(cn["id"]))
+    if existing:
+        if pole:
+            conn.execute(
+                "UPDATE line_points SET label = ? WHERE id = ?",
+                (pole, int(existing["id"])),
+            )
+        return str(existing["line_name"] or line["name"])
+    try:
+        add_point(
+            conn,
+            int(line_id),
+            kind="connection",
+            label=pole,
+            connection_id=int(cn["id"]),
+        )
+    except ValueError:
+        return str(line["name"])
+    return str(line["name"])
+
+
 def lines_for_customer(conn: sqlite3.Connection, customer_id: int) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT lp.id AS point_id, lp.position, nl.id AS line_id, nl.name AS line_name, "

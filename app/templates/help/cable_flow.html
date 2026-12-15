@@ -1,0 +1,297 @@
+{% extends "help/base.html" %}
+{% from "help/_bi.html" import bi_title, bi_lead, bi_hint %}
+{% from "help/_stb.html" import stb, hdmi_prep, pack_card %}
+{% block title %}Cable TV check · ಕೇಬಲ್ TV{% endblock %}
+
+{% block content %}
+{% set s = s %}
+
+{% if s.step not in ('no_hathway',) %}
+<section class="pay-card help-hero help-hero-compact">
+  {{ pack_card(s) }}
+</section>
+{% endif %}
+
+{% if s.bill_state == 'held' %}
+<section class="pay-card pay-warn">
+  <p class="help-en">Hathway is <strong>postpaid</strong>. You pay last month’s bill now. That bill is unpaid, so this month’s renewal is on hold. Channels may show “Channel not subscribed”.</p>
+  <p class="help-kn-line">ಹಾಥ್‌ವೇ <strong>ಪೋಸ್ಟ್‌ಪೇಡ್</strong>. ನೀವು ಕಳೆದ ತಿಂಗಳ ಬಿಲ್ ಈಗ ಪಾವತಿ ಮಾಡುತ್ತೀರಿ. ಅದು ಬಾಕಿ ಇರುವುದರಿಂದ ಈ ತಿಂಗಳ ರಿಚಾರ್ಜ್ ಹೋಲ್ಡ್ ಆಗಿದೆ.</p>
+  {% if s.expiry_label %}<p class="pay-hint">Renewal date was {{ s.expiry_label }}.</p>{% endif %}
+  <a class="pay-btn pay-btn-upi pay-btn-wide" href="{{ s.pay_url }}" style="margin-top:12px">Pay last month’s bill · ಕಳೆದ ತಿಂಗಳ ಬಿಲ್</a>
+</section>
+{% elif s.bill_state == 'due' %}
+<section class="pay-card pay-warn">
+  <p class="help-en">Hathway is <strong>postpaid</strong>. Renewal date is today. Pay last month’s bill so this month is not held.</p>
+  <p class="help-kn-line">ಹಾಥ್‌ವೇ <strong>ಪೋಸ್ಟ್‌ಪೇಡ್</strong>. ರಿಚಾರ್ಜ್ ದಿನಾಂಕ ಇಂದು. ಕಳೆದ ತಿಂಗಳ ಬಿಲ್ ಪಾವತಿ ಮಾಡಿ.</p>
+  <a class="pay-btn pay-btn-upi pay-btn-wide" href="{{ s.pay_url }}" style="margin-top:12px">Pay last month’s bill · ಕಳೆದ ತಿಂಗಳ ಬಿಲ್</a>
+</section>
+{% endif %}
+
+{% if s.step == 'plan' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ stb('green') }}
+  {{ bi_title("ನಿಮ್ಮ ಹಾಥ್‌ವೇ ಪ್ಯಾಕ್", "Your Hathway pack") }}
+  {{ bi_lead(
+    "ಹಾಥ್‌ವೇ ಪ್ರೀಪೇಡ್ ಅಲ್ಲ. ನೀವು ಕಳೆದ ತಿಂಗಳ ಬಿಲ್ ಈಗ ಪಾವತಿ ಮಾಡುತ್ತೀರಿ. ರಿಚಾರ್ಜ್ ದಿನಾಂಕದೊಳಗೆ ಪಾವತಿ ಆಗದಿದ್ದರೆ ರಿಚಾರ್ಜ್ ಹೋಲ್ಡ್ ಆಗುತ್ತದೆ.",
+    "Hathway is monthly postpaid — not a prepaid recharge. You pay last month’s bill at this renewal. If that bill is not paid by the renewal date, renewal is held."
+  ) }}
+  {% if s.bill_state == 'ok' and s.expiry_label %}
+  {{ bi_hint("ಮುಂದಿನ ರಿಚಾರ್ಜ್ " ~ s.expiry_label ~ ".", "Next recharge date " ~ s.expiry_label ~ ".") }}
+  {% endif %}
+  <form method="post" action="/help/s/{{ s.token }}/continue" style="margin-top:16px">
+    <button type="submit" class="pay-btn pay-btn-primary pay-btn-wide">
+      Continue · STB still not working
+      <span class="help-kn-inline">ಮುಂದುವರಿಸಿ · STB ಇನ್ನೂ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲ</span>
+    </button>
+  </form>
+</section>
+
+{% elif s.step == 'screen' %}
+<section class="pay-card pay-card-hero help-hero">
+  <img class="help-flow-img" src="/static/help/step-tv-screen.png" alt="">
+  {{ bi_title("TVಯಲ್ಲಿ ಏನು ಕಾಣುತ್ತಿದೆ?", "What is showing on the TV?") }}
+</section>
+<section class="pay-card">
+  <h2 class="help-q">Choose what you see</h2>
+  <p class="help-kn-line help-q-kn">ನೀವು ನೋಡುತ್ತಿರುವುದನ್ನು ಆಯ್ಕೆ ಮಾಡಿ</p>
+  <div class="help-choices">
+    <form method="post" action="/help/s/{{ s.token }}/screen">
+      <input type="hidden" name="screen" value="channel">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-opt">
+        Channel not subscribed
+        <span class="help-kn-inline">ಚಾನೆಲ್ ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಆಗಿಲ್ಲ</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/screen">
+      <input type="hidden" name="screen" value="nosignal">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-opt">
+        No signal
+        <span class="help-kn-inline">ನೋ ಸಿಗ್ನಲ್</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/screen">
+      <input type="hidden" name="screen" value="blank">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-opt">
+        Blank
+        <span class="help-kn-inline">ಖಾಲಿ ಸ್ಕ್ರೀನ್</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'led' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ stb('') }}
+  {{ bi_title("STBಯಲ್ಲಿ LED ಏನು ಬಣ್ಣ?", "What is the LED on the STB?") }}
+  {{ bi_lead("STB ಮುಂಭಾಗದ ಪವರ್ ಲೈಟ್ ನೋಡಿ.", "Look at the power light on the front of the set-top box.") }}
+</section>
+<section class="pay-card">
+  <div class="help-choices">
+    <form method="post" action="/help/s/{{ s.token }}/led">
+      <input type="hidden" name="led" value="red">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-yes">
+        Red light
+        <span class="help-kn-inline">ಕೆಂಪು ಲೈಟ್</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/led">
+      <input type="hidden" name="led" value="green">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-green">
+        Green light
+        <span class="help-kn-inline">ಹಸಿರು ಲೈಟ್</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'power' %}
+<section class="pay-card pay-card-hero help-hero">
+  <img class="help-flow-img" src="/static/help/step-stb-power.png" alt="">
+  {{ stb('red') }}
+  {{ bi_title("ರಿಮೋಟ್‌ನಿಂದ STB ಆನ್ ಮಾಡಿ", "Turn the STB on with the remote") }}
+  {{ bi_lead("ಕೆಂಪು ಲೈಟ್ ಎಂದರೆ ಬಾಕ್ಸ್ ಸ್ಟ್ಯಾಂಡ್‌ಬೈನಲ್ಲಿದೆ. STB ರಿಮೋಟ್‌ನ ಪವರ್ ಬಟನ್ ಒತ್ತಿ. ಲೈಟ್ ಹಸಿರಾಗಬೇಕು.", "Red light means the box is on standby. Press Power on the STB remote. The light should turn green.") }}
+  <div class="help-choices" style="margin-top:16px">
+    <form method="post" action="/help/s/{{ s.token }}/powered">
+      <input type="hidden" name="working" value="yes">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-green">
+        Picture is back
+        <span class="help-kn-inline">ಚಿತ್ರ ಬಂದಿದೆ</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/powered">
+      <input type="hidden" name="working" value="no">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-no">
+        Still not working
+        <span class="help-kn-inline">ಇನ್ನೂ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲ</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'hdmi' %}
+<section class="pay-card pay-card-hero help-hero">
+  <img class="help-flow-img" src="/static/help/step-hdmi.png" alt="">
+  {{ bi_title("TVಯಲ್ಲಿ HDMI ಆಯ್ಕೆ ಆಗಿದೆಯೇ?", "Is HDMI selected on the TV?") }}
+  {{ bi_lead("ಕೆಲವೊಮ್ಮೆ TV ಬೇರೆ ಇನ್‌ಪುಟ್‌ನಲ್ಲಿರುತ್ತದೆ. TV ರಿಮೋಟ್‌ನಲ್ಲಿ Input / Source ಒತ್ತಿ HDMI ಆಯ್ಕೆ ಮಾಡಿ.", "Sometimes the TV is on another input. On the TV remote tap Input / Source and select HDMI.") }}
+  {{ hdmi_prep() }}
+  <div class="help-choices" style="margin-top:16px">
+    <form method="post" action="/help/s/{{ s.token }}/hdmi">
+      <input type="hidden" name="working" value="yes">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-green">
+        HDMI was off — picture is back
+        <span class="help-kn-inline">HDMI ಆಯ್ಕೆ ಮಾಡಿದೆ · ಚಿತ್ರ ಬಂದಿದೆ</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/hdmi">
+      <input type="hidden" name="working" value="no">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-no">
+        HDMI is already selected
+        <span class="help-kn-inline">HDMI ಈಗಾಗಲೇ ಆಯ್ಕೆ ಆಗಿದೆ</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'reboot' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ stb('green') }}
+  {{ bi_title("STB ರಿಸ್ಟಾರ್ಟ್ ಮಾಡಿ", "Restart the STB") }}
+  {{ bi_lead("ಹಸಿರು ಲೈಟ್ ಇದೆ ಆದರೆ ಸ್ಕ್ರೀನ್ ಖಾಲಿ. ಒಮ್ಮೆ ರಿಸ್ಟಾರ್ಟ್ ಮಾಡಿ.", "Green light, but the screen is blank. Restart the set-top box once.") }}
+  <ol class="help-steps">
+    <li>
+      <span class="help-en">Unplug the STB from the power socket.</span>
+      <span class="help-kn-line">STBನ್ನು ಪವರ್ ಸಾಕೆಟ್‌ನಿಂದ ತೆಗೆಯಿರಿ.</span>
+    </li>
+    <li>
+      <span class="help-en">Wait <strong>30 seconds</strong>.</span>
+      <span class="help-kn-line"><strong>30 ಸೆಕೆಂಡ್</strong> ಕಾಯಿರಿ.</span>
+    </li>
+    <li>
+      <span class="help-en">Plug it back in and wait for the light to turn green.</span>
+      <span class="help-kn-line">ಮತ್ತೆ ಪ್ಲಗ್ ಮಾಡಿ, ಲೈಟ್ ಹಸಿರಾಗುವವರೆಗೆ ಕಾಯಿರಿ.</span>
+    </li>
+  </ol>
+  <div class="help-timer" id="help-timer" data-seconds="30">0:30</div>
+  <p class="pay-hint" id="help-timer-note">
+    <span class="help-en">Keep it unplugged until this timer finishes.</span>
+    <span class="help-kn-line">ಟೈಮರ್ ಮುಗಿಯುವವರೆಗೆ ಅನ್‌ಪ್ಲಗ್ ಆಗಿರಲಿ.</span>
+  </p>
+  <form method="post" action="/help/s/{{ s.token }}/rebooted">
+    <button type="submit" class="pay-btn pay-btn-primary pay-btn-wide" id="help-reboot-btn">
+      I have plugged it back in
+      <span class="help-kn-inline">ನಾನು ಪ್ಲಗ್ ಮಾಡಿದ್ದೇನೆ</span>
+    </button>
+  </form>
+</section>
+
+{% elif s.step == 'check' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ stb('green') }}
+  {{ bi_title("ಚಿತ್ರ ಬಂದಿದೆಯೇ?", "Is the picture back?") }}
+  {{ bi_lead("ರಿಸ್ಟಾರ್ಟ್ ನಂತರ TVಯಲ್ಲಿ ಚಾನೆಲ್ ಕಾಣುತ್ತಿದೆಯೇ?", "After the restart, do you see channels on the TV?") }}
+  <div class="help-choices" style="margin-top:16px">
+    <form method="post" action="/help/s/{{ s.token }}/working">
+      <input type="hidden" name="working" value="yes">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-green">
+        Yes, it is working
+        <span class="help-kn-inline">ಹೌದು, ಕೆಲಸ ಮಾಡುತ್ತಿದೆ</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/working">
+      <input type="hidden" name="working" value="no">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-no">
+        Still not working
+        <span class="help-kn-inline">ಇನ್ನೂ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲ</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'pack' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ stb('green') }}
+  {{ bi_title("ಚಾನೆಲ್ ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಆಗಿಲ್ಲ", "Channel not subscribed") }}
+  {{ bi_lead(
+    "ಇದು ಸಾಮಾನ್ಯವಾಗಿ ಬಿಲ್ ಹೋಲ್ಡ್. ಹಾಥ್‌ವೇ ಪ್ರೀಪೇಡ್ ಅಲ್ಲ — ಕಳೆದ ತಿಂಗಳ ಬಿಲ್ ಪಾವತಿ ಆದ ನಂತರ ರಿಚಾರ್ಜ್ ನಡೆಯುತ್ತದೆ.",
+    "This usually means renewal is held. Hathway is postpaid — not a prepaid recharge. Pay last month’s bill; Hathway then renews this month."
+  ) }}
+  <a class="pay-btn pay-btn-upi pay-btn-wide" href="{{ s.pay_url }}" style="margin-top:12px">Pay last month’s bill · ಕಳೆದ ತಿಂಗಳ ಬಿಲ್</a>
+  <div class="help-choices" style="margin-top:16px">
+    <form method="post" action="/help/s/{{ s.token }}/working">
+      <input type="hidden" name="working" value="yes">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-green">
+        Channels are working now
+        <span class="help-kn-inline">ಚಾನೆಲ್‌ಗಳು ಈಗ ಬರುತ್ತಿವೆ</span>
+      </button>
+    </form>
+    <form method="post" action="/help/s/{{ s.token }}/working">
+      <input type="hidden" name="working" value="no">
+      <button type="submit" class="pay-btn pay-btn-wide help-choice-no">
+        I already paid — still showing this
+        <span class="help-kn-inline">ಪಾವತಿ ಆಗಿದೆ · ಇನ್ನೂ ಇದೇ ಕಾಣುತ್ತಿದೆ</span>
+      </button>
+    </form>
+  </div>
+</section>
+
+{% elif s.step == 'ticket' %}
+<section class="pay-card pay-card-hero help-hero">
+  <img class="help-flow-img" src="/static/help/step-stb-visit.png" alt="">
+  {{ bi_title("ಟೆಕ್ನೀಷಿಯನ್ ಭೇಟಿ ಏರ್ಪಾಡಾಗಿದೆ", "Technician visit arranged") }}
+  {{ bi_lead(
+    "ನಾವು ನಿಮಗೆ ಕಾಲ್ ಮಾಡಿ ಟೆಕ್ನೀಷಿಯನ್ ಕಳುಹಿಸುತ್ತೇವೆ.",
+    "We will call you back and send a technician."
+  ) }}
+  {% if s.complaint_id %}
+  {{ bi_hint("ಕಂಪ್ಲೈಂಟ್ #" ~ s.complaint_id ~ ((" · " ~ s.agent_name) if s.agent_name else "") ~ ".", "Complaint #" ~ s.complaint_id ~ ((" · " ~ s.agent_name) if s.agent_name else "") ~ ".") }}
+  {% endif %}
+</section>
+
+{% elif s.step == 'fixed' %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ stb('green') }}
+  <p class="help-up help-title">Your TV is working now</p>
+  <p class="help-kn-line">ನಿಮ್ಮ TV ಈಗ ಕೆಲಸ ಮಾಡುತ್ತಿದೆ</p>
+  {{ bi_lead("ಈ ಪುಟ ಮುಚ್ಚಬಹುದು.", "You can close this page.") }}
+</section>
+
+{% else %}
+<section class="pay-card pay-card-hero help-hero">
+  {{ bi_title("ಇದು ಹಾಥ್‌ವೇ ಕೇಬಲ್ TVಗಾಗಿ", "This helper is for Hathway cable TV") }}
+  {{ bi_lead("ರೈಲ್‌ಟೆಲ್ ಇಂಟರ್ನೆಟ್‌ಗೆ ಇಂಟರ್ನೆಟ್ ಹೆಲ್ಪ್ ತೆರೆಯಿರಿ.", "For Railtel internet, open the internet helper.") }}
+  <a class="pay-btn pay-btn-primary pay-btn-wide" href="/help/railtel_check" style="margin-top:12px">Internet helper · ಇಂಟರ್ನೆಟ್</a>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block footer %}
+<a href="/help/cable_tv_check">← Start again · ಮತ್ತೆ ಶುರು</a>
+{% endblock %}
+
+{% block scripts %}
+{% if s.step == 'reboot' %}
+<script>
+(function () {
+  var el = document.getElementById("help-timer");
+  var note = document.getElementById("help-timer-note");
+  if (!el) return;
+  var left = parseInt(el.getAttribute("data-seconds") || "30", 10);
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function draw() {
+    var m = Math.floor(left / 60), s = left % 60;
+    el.textContent = m + ":" + pad(s);
+    if (left <= 0) {
+      el.textContent = "0:00";
+      if (note) note.innerHTML = '<span class="help-en">Plug the STB in now, then tap below.</span><span class="help-kn-line">ಈಗ STB ಪ್ಲಗ್ ಮಾಡಿ, ನಂತರ ಕೆಳಗೆ ಒತ್ತಿ.</span>';
+    }
+  }
+  draw();
+  var t = setInterval(function () {
+    left -= 1;
+    if (left <= 0) { left = 0; clearInterval(t); }
+    draw();
+  }, 1000);
+})();
+</script>
+{% endif %}
+{% endblock %}

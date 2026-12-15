@@ -17,7 +17,7 @@ from typing import Iterator
 from .config import settings
 from .money import now_iso
 
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 61
 
 # Logged-in agent for the current request, so every activity row knows who and where.
 _current_agent_id: contextvars.ContextVar[int | None] = contextvars.ContextVar(
@@ -1370,6 +1370,89 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE line_help_sessions ADD COLUMN speed_rebooted INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE line_help_sessions ADD COLUMN tested_before REAL",
     ),
+    58: (
+        "ALTER TABLE complaints ADD COLUMN pole_tag TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE complaints ADD COLUMN line_id INTEGER",
+        "ALTER TABLE complaints ADD COLUMN fix_lat REAL",
+        "ALTER TABLE complaints ADD COLUMN fix_lng REAL",
+        """
+        CREATE TABLE IF NOT EXISTS expiry_wa_log (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+            customer_id   INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            kind          TEXT NOT NULL,
+            expiry_date   TEXT NOT NULL,
+            status        TEXT NOT NULL DEFAULT 'sending',
+            sent_at       TEXT NOT NULL,
+            UNIQUE(connection_id, kind, expiry_date)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_expiry_wa_day ON expiry_wa_log(expiry_date, kind, status)",
+    ),
+    59: (
+        "ALTER TABLE line_help_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'railtel'",
+        "ALTER TABLE line_help_sessions ADD COLUMN screen TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE line_help_sessions ADD COLUMN stb_led TEXT NOT NULL DEFAULT ''",
+    ),
+    60: (
+        """
+        CREATE TABLE IF NOT EXISTS todo_groups (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            sort_order  INTEGER NOT NULL DEFAULT 0,
+            created_at  TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS todos (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id    INTEGER REFERENCES todo_groups(id) ON DELETE SET NULL,
+            title       TEXT NOT NULL,
+            priority    TEXT NOT NULL DEFAULT 'normal',
+            eta_date    TEXT NOT NULL DEFAULT '',
+            sort_order  INTEGER NOT NULL DEFAULT 0,
+            status      TEXT NOT NULL DEFAULT 'open',
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            done_at     TEXT NOT NULL DEFAULT '',
+            created_by  TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_todos_group_status ON todos(group_id, status, sort_order)",
+        """
+        CREATE TABLE IF NOT EXISTS todo_comments (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            todo_id     INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+            body        TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            created_by  TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_todo_comments_todo ON todo_comments(todo_id, id)",
+        """
+        CREATE TABLE IF NOT EXISTS todo_customers (
+            todo_id      INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+            customer_id  INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            PRIMARY KEY (todo_id, customer_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_todo_customers_customer ON todo_customers(customer_id)",
+    ),
+    61: (
+        """
+        CREATE TABLE IF NOT EXISTS todo_files (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            todo_id       INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+            original_name TEXT NOT NULL,
+            stored_name   TEXT NOT NULL,
+            content_type  TEXT NOT NULL DEFAULT '',
+            size_bytes    INTEGER NOT NULL DEFAULT 0,
+            created_at    TEXT NOT NULL,
+            created_by    TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_todo_files_todo ON todo_files(todo_id, id)",
+    ),
 }
 
 _write_lock = threading.Lock()
@@ -1490,6 +1573,7 @@ def init_db() -> None:
     settings.railtel_invoice_dir.mkdir(parents=True, exist_ok=True)
     settings.whatsapp_web_session_dir.mkdir(parents=True, exist_ok=True)
     (settings.screenshot_dir.parent / "settlement_proofs").mkdir(parents=True, exist_ok=True)
+    (settings.screenshot_dir.parent / "todo_files").mkdir(parents=True, exist_ok=True)
     fresh = not settings.db_path.exists() or settings.db_path.stat().st_size == 0
 
     with connection() as conn:

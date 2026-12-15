@@ -10,7 +10,15 @@ from datetime import datetime, timedelta
 from . import line_check, offline_analyzer, public_pay, repo
 from .config import settings
 from .db import get_setting, log_activity, set_setting
-from .money import fmt_datetime_human, fmt_relative, now_iso, parse_datetime
+from .money import (
+    fmt_date_display,
+    fmt_datetime_human,
+    fmt_relative,
+    now_iso,
+    parse_date,
+    parse_datetime,
+    today,
+)
 from .upstream.jobs import enqueue_job
 
 log = logging.getLogger("vk_platform.line_help")
@@ -68,7 +76,15 @@ def fmt_mbps(n: float | int | None) -> str:
 
 def public_url() -> str:
     base = (settings.public_base_url or "https://vkdigital.tipturbroadband.in").rstrip("/")
-    return f"{base}{PUBLIC_PREFIX}/line"
+    return f"{base}{PUBLIC_PREFIX}/railtel_check"
+
+
+def session_kind(sess: sqlite3.Row | None) -> str:
+    if sess is None:
+        return ""
+    if "kind" in sess.keys() and (sess["kind"] or "").strip():
+        return str(sess["kind"]).strip()
+    return "railtel"
 
 
 def session_url(token: str) -> str:
@@ -137,7 +153,8 @@ def live_status(conn: sqlite3.Connection, connection: sqlite3.Row) -> dict:
         "checked_at": checked.strftime("%Y-%m-%d %H:%M:%S") if checked else "",
         "stale": checked is None or (age_min is not None and age_min >= STALE_MINUTES),
         "upstream_id": connection["upstream_id"] or "",
-        "expiry_date": connection["expiry_date"] or "",
+        "expiry_date": repo.connection_paid_through(conn, cid)
+        or (connection["expiry_date"] or ""),
         "pending": bool(
             conn.execute(
                 "SELECT id FROM upstream_jobs WHERE connection_id = ? AND action = 'status' "
@@ -515,21 +532,25 @@ def _view(conn: sqlite3.Connection, sess: sqlite3.Row) -> dict:
             agent_name = area["agent_name"]
     since_human = fmt_datetime_human(live["since"]) if live["since"] else ""
     down_for = ""
-    if live["state"] == "offline" and live["since"]:
-        down_for = fmt_relative(live["since"])
-        if down_for.endswith(" ago"):
-            down_for = down_for[:-4].strip()
+    up_for = ""
+    if live["since"]:
+        elapsed = fmt_relative(live["since"])
+        if elapsed.endswith(" ago"):
+            elapsed = elapsed[:-4].strip()
+        elif elapsed in ("just now", "in a moment"):
+            elapsed = "just now"
+        if live["state"] == "offline":
+            down_for = elapsed
+        elif live["state"] == "online":
+            up_for = elapsed
     pay_url = ""
     if settings.public_base_url:
         pay_url = f"{settings.public_base_url.rstrip('/')}/pay"
     else:
         pay_url = "/pay"
-    expired = False
-    if live["expiry_date"]:
-        from .money import parse_date, today
-
-        day = parse_date(live["expiry_date"])
-        expired = bool(day and day < today())
+    expiry_day = parse_date(live["expiry_date"]) if live["expiry_date"] else None
+    expired = bool(expiry_day and expiry_day < today())
+    expiry_label = fmt_date_display(expiry_day) if expiry_day else ""
     plan_name = ""
     plan = None
     if cn:
@@ -559,10 +580,12 @@ def _view(conn: sqlite3.Connection, sess: sqlite3.Row) -> dict:
         "link_since": live["since"],
         "link_since_human": since_human,
         "down_for": down_for,
+        "up_for": up_for,
         "checked_at": live["checked_at"],
         "checked_human": fmt_datetime_human(live["checked_at"]) if live["checked_at"] else "",
         "expired": expired,
         "expiry_date": live["expiry_date"],
+        "expiry_label": expiry_label,
         "pay_url": pay_url,
         "complaint_id": int(sess["complaint_id"] or 0) or None,
         "complaint_title": (complaint["title"] if complaint else "") or "",

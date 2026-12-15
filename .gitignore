@@ -11,6 +11,8 @@ __pycache__/
 .venv/
 venv/
 *.png
+!app/static/brand/
+!app/static/brand/*.png
 *.log
 .DS_Store
 Thumbs.db

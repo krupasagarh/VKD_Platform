@@ -5,7 +5,7 @@ import json
 import time
 from urllib.parse import quote
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .. import auth, field, repo, settlements
@@ -77,10 +77,13 @@ def v2_home(request: Request):
             free_month = len(repo.free_renewals(conn, since=since, until=until))
         complaint_stats = repo.complaint_home_stats(conn, request.state.agent)
         wa_confirms = 0
+        expiry_reminders = 0
         if is_owner:
             from ..whatsapp_notify import pending_wa_confirm_count
+            from ..expiry_reminders import pending_count as expiry_reminder_count
 
             wa_confirms = pending_wa_confirm_count(conn)
+            expiry_reminders = expiry_reminder_count(conn)
     stats = dict(stats)
     stats["advance_paid"] = advance_paid
     stats["advance_auto"] = advance_auto
@@ -89,6 +92,7 @@ def v2_home(request: Request):
     stats["free_renewals_month"] = free_month
     stats["complaints"] = complaint_stats
     stats["wa_confirms"] = wa_confirms
+    stats["expiry_reminders"] = expiry_reminders
     if is_owner and (request.state.agent or {}).get("id"):
         aid = int(request.state.agent["id"])
         last = _COMPLAINTS_SEEN.get(aid, 0)
@@ -747,3 +751,129 @@ def v2_wa_confirm_skip(request: Request, item_id: int):
             level="err",
         )
     return _redirect("/v2/wa-confirmations", flash="Skipped — no WhatsApp sent.")
+
+
+def _expiry_reminder_list_url(when: str = "", provider: str = "") -> str:
+    from ..expiry_reminders import WHEN_KEYS
+
+    parts = []
+    when = (when or "").strip().lower()
+    if when in WHEN_KEYS:
+        parts.append(f"when={when}")
+    provider = (provider or "").strip().lower()
+    if provider and provider in PROVIDERS:
+        parts.append(f"provider={provider}")
+    return "/v2/expiry-reminders" + (("?" + "&".join(parts)) if parts else "")
+
+
+@router.get("/expiry-reminders", response_class=HTMLResponse)
+def v2_expiry_reminders(request: Request):
+    blocked = _require_admin_wa(request)
+    if blocked:
+        return blocked
+    from ..expiry_reminders import LABEL_BY_WHEN, WHEN_CHOICES, pending as pending_expiry_reminders
+
+    when = (request.query_params.get("when") or "tonight").strip().lower()
+    if when not in {key for key, *_ in WHEN_CHOICES}:
+        when = "tonight"
+    provider = auth.scoped_provider(request.state.agent, request.query_params.get("provider", ""))
+    if provider and provider not in PROVIDERS:
+        provider = ""
+    with connection() as conn:
+        rows = pending_expiry_reminders(conn, when=when, provider=provider)
+        when_rows = pending_expiry_reminders(conn, provider=provider)
+        provider_rows = pending_expiry_reminders(conn, when=when)
+    when_counts = {key: 0 for key, *_ in WHEN_CHOICES}
+    for item in when_rows:
+        when_counts[item["when"]] = when_counts.get(item["when"], 0) + 1
+    provider_counts: dict[str, int] = {}
+    for item in provider_rows:
+        key = item.get("provider") or ""
+        provider_counts[key] = provider_counts.get(key, 0) + 1
+    return _render_v2(
+        request,
+        "expiry_reminders.html",
+        rows=rows,
+        when=when,
+        provider=provider,
+        when_choices=WHEN_CHOICES,
+        when_labels=LABEL_BY_WHEN,
+        when_counts=when_counts,
+        provider_counts=provider_counts,
+        providers=PROVIDERS,
+    )
+
+
+def _expiry_reminder_mark(
+    request: Request,
+    connection_id: int,
+    status: str,
+    kind: str,
+    expiry: str,
+    when: str = "",
+    provider: str = "",
+):
+    blocked = _require_admin_wa(request)
+    if blocked:
+        return blocked
+    from ..db import is_fetch_request
+    from ..expiry_reminders import get_one, mark
+
+    kind = (kind or "").strip().lower()
+    expiry = (expiry or "")[:10]
+    back = _expiry_reminder_list_url(when, provider)
+    actor = (request.state.agent or {}).get("name") or "admin"
+    with transaction() as conn:
+        item = get_one(conn, connection_id, kind, expiry)
+        if item is None:
+            if is_fetch_request():
+                return JSONResponse({"ok": False, "error": "gone"}, status_code=404)
+            return _redirect(
+                back,
+                flash="That reminder is no longer on the list.",
+                level="err",
+            )
+        mark(
+            conn,
+            connection_id=int(item["connection_id"]),
+            customer_id=int(item["customer_id"]),
+            kind=item["kind"],
+            expiry_date=item["expiry_date"],
+            status=status,
+            actor=actor,
+        )
+        wa = item.get("wa_url") or ""
+    if status == "sent" and not is_fetch_request() and wa:
+        return RedirectResponse(wa, status_code=303)
+    if is_fetch_request():
+        return JSONResponse({"ok": True})
+    flash = (
+        f"Opened WhatsApp for {item.get('customer_name')}."
+        if status == "sent"
+        else f"Skipped {item.get('customer_name')}."
+    )
+    return _redirect(back, flash=flash)
+
+
+@router.post("/expiry-reminders/{connection_id}/phone")
+def v2_expiry_reminder_phone(
+    request: Request,
+    connection_id: int,
+    kind: str = Query(""),
+    expiry: str = Query(""),
+    when: str = Query(""),
+    provider: str = Query(""),
+):
+    return _expiry_reminder_mark(request, connection_id, "sent", kind, expiry, when, provider)
+
+
+@router.post("/expiry-reminders/{connection_id}/skip")
+def v2_expiry_reminder_skip(
+    request: Request,
+    connection_id: int,
+    kind: str = Query(""),
+    expiry: str = Query(""),
+    when: str = Query(""),
+    provider: str = Query(""),
+):
+    return _expiry_reminder_mark(request, connection_id, "skipped", kind, expiry, when, provider)

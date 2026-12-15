@@ -9,9 +9,8 @@
 
 {% if s.expired %}
 <section class="pay-card pay-warn">
-  <p class="help-en">Plan looks expired{% if s.expiry_date %} ({{ s.expiry_date|nice_date }}){% endif %}. Pay to restore, or continue if the modem light is the issue.</p>
+  <p class="help-en">Plan looks expired{% if s.expiry_date %} ({{ s.expiry_date|nice_date }}){% endif %}. Continue if the modem light is the issue.</p>
   <p class="help-kn-line">ಪ್ಲಾನ್ ಅವಧಿ ಮುಗಿದಂತೆ ಕಾಣುತ್ತದೆ{% if s.expiry_date %} ({{ s.expiry_date|nice_date }}){% endif %}.</p>
-  <a class="pay-btn pay-btn-upi pay-btn-wide" href="{{ s.pay_url }}" style="margin-top:12px">Pay bill · ಬಿಲ್ ಪಾವತಿ</a>
 </section>
 {% endif %}
 
@@ -20,6 +19,7 @@
   {{ modem('off') }}
   {{ bi_title("ರೈಲ್‌ಟೆಲ್ ಸರ್ವರ್‌ನಿಂದ ಸ್ಪೀಡ್ ಮತ್ತು ಸ್ಟೇಟಸ್ ತೆಗೆಯುತ್ತಿದ್ದೇವೆ…", "Fetching speed and status from Railtel server…") }}
   {{ bi_lead("ನಿಮ್ಮ ಕನೆಕ್ಷನ್", "Your connection") }}
+  {{ plan_badge(s) }}
   {{ bi_hint("ಸಾಮಾನ್ಯವಾಗಿ ಒಂದು ನಿಮಿಷದಲ್ಲಿ ಆಗುತ್ತದೆ.", "This usually takes under a minute.") }}
 </section>
 
@@ -29,8 +29,8 @@
   <p class="help-up help-title">Your internet is online now</p>
   <p class="help-kn-line">ನಿಮ್ಮ ಇಂಟರ್ನೆಟ್ ಈಗ ಚಾಲನೆಯಲ್ಲಿದೆ</p>
   {{ bi_lead(
-    ("ಆನ್‌ಲೈನ್ ಆದದ್ದು " ~ s.link_since_human ~ " ಇಂದ.") if s.link_since_human else "ಲೈನ್ ಈಗ ಅಪ್ ಆಗಿದೆ.",
-    ("Up since " ~ s.link_since_human ~ ".") if s.link_since_human else "The line is up."
+    ("ಆನ್‌ಲೈನ್ ಅವಧಿ: " ~ s.up_for) if s.up_for else "ಲೈನ್ ಈಗ ಅಪ್ ಆಗಿದೆ.",
+    ("Uptime since: " ~ s.up_for) if s.up_for else "The line is up."
   ) }}
   {{ plan_badge(s) }}
 </section>
@@ -62,6 +62,7 @@
     {% endif %}
   </p>
   {% if s.checked_human %}{{ bi_hint("ಕೊನೆಯ ಚೆಕ್ " ~ s.checked_human ~ ".", "Last checked " ~ s.checked_human ~ ".") }}{% endif %}
+  {{ plan_badge(s) }}
 </section>
 <section class="pay-card">
   <h2 class="help-q">Is there a red light on the modem?</h2>
@@ -182,7 +183,7 @@
 {% endblock %}
 
 {% block footer %}
-<a href="/help/line">← Start again · ಮತ್ತೆ ಶುರು</a>
+<a href="/help/railtel_check">← Start again · ಮತ್ತೆ ಶುರು</a>
 {% endblock %}
 
 {% block scripts %}

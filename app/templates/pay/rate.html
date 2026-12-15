@@ -27,11 +27,17 @@
       {% if just_rated %}Your rating is saved.{% else %}You have already rated this visit.{% endif %}
       {% if c.rating <= 2 %}We are sorry it was not good — our office will call you.{% else %}It helps our team a lot.{% endif %}
     </p>
+    {% if c.rating >= 4 %}
+    {% include "pay/_google_review_ask.html" %}
+    {% endif %}
   {% else %}
     <h1>How was our service?</h1>
     <p class="pay-lead">
       Complaint: <strong>{{ c.title }}</strong>{% if c.resolved_by %}, fixed by {{ c.resolved_by }}{% endif %}.
     </p>
+    {% if staff_blocked %}
+    <p class="pay-lead">This link is for the customer. You are signed in as <strong>{{ staff_name or 'staff' }}</strong>, so the rating cannot be saved from this phone. Send the WhatsApp to the customer and let them tap the stars.</p>
+    {% else %}
     <form method="post" action="/rate/{{ token }}">
       <div class="rate-stars" role="radiogroup" aria-label="Rating">
         {% for n in [5, 4, 3, 2, 1] %}
@@ -40,9 +46,14 @@
         {% endfor %}
       </div>
       <div class="rate-word" id="rate-word"></div>
+      <label class="pay-lead" for="mobile_pin" style="display:block;margin-top:12px">Last 4 digits of your mobile</label>
+      <input class="pay-input pay-input-phone" id="mobile_pin" name="mobile_pin" type="tel" inputmode="numeric"
+             autocomplete="off" maxlength="10" pattern="[0-9]{4,10}" required
+             placeholder="••••">
       <textarea class="rate-comment" name="comment" maxlength="500" placeholder="Anything you want to tell us? (optional)"></textarea>
       <button class="pay-btn pay-btn-primary pay-btn-wide" type="submit" style="margin-top:14px">Submit</button>
     </form>
+    {% endif %}
   {% endif %}
 </section>
 {% endblock %}

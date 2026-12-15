@@ -12,7 +12,7 @@
   <ul class="pay-pick-list">
     {% for c in choices %}
     <li>
-      <form method="post" action="/help/line">
+      <form method="post" action="/help/railtel_check">
         <input type="hidden" name="phone" value="{{ phone }}">
         <input type="hidden" name="customer_id" value="{{ c.id }}">
         <button type="submit" class="pay-pick-item pay-pick-btn">
@@ -27,5 +27,5 @@
 {% endblock %}
 
 {% block footer %}
-<a href="/help/line">← Try another number · ಬೇರೆ ನಂಬರ್</a>
+<a href="/help/railtel_check">← Try another number · ಬೇರೆ ನಂಬರ್</a>
 {% endblock %}

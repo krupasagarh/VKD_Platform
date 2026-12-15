@@ -7,11 +7,23 @@
 {% endmacro %}
 
 {% macro plan_badge(s) %}
-{% if s.plan_mbps %}
+{% if s.plan_mbps or s.expiry_label %}
 <div class="help-plan">
+  {% if s.plan_mbps %}
   <p class="help-plan-kicker">Allocated plan speed · ಪ್ಲಾನ್ ಸ್ಪೀಡ್</p>
   <p class="help-plan-mbps">{{ s.plan_mbps_label }} <span>Mbps</span></p>
   {% if s.plan_name %}<p class="help-plan-name">{{ s.plan_name }}</p>{% endif %}
+  {% endif %}
+  {% if s.expiry_label %}
+  <p class="help-plan-valid{% if s.expired %} is-expired{% endif %}">
+    {% if s.expired %}Expired on{% else %}Valid till{% endif %}
+    · {{ s.expiry_label }}
+  </p>
+  <p class="help-plan-valid-kn">
+    {% if s.expired %}ಅವಧಿ ಮುಗಿದಿದೆ{% else %}ಮಾನ್ಯತೆ{% endif %}
+    · {{ s.expiry_label }}
+  </p>
+  {% endif %}
 </div>
 {% endif %}
 {% endmacro %}

@@ -40,11 +40,16 @@
 </section>
 
 {% if error %}
-<section class="pay-card pay-alert">{{ error }}</section>
+<section class="pay-card pay-alert">
+  {{ error }}
+  {% if other_href %}
+  <p style="margin:10px 0 0"><a href="{{ other_href }}">{{ other_label or 'Other help' }}</a></p>
+  {% endif %}
+</section>
 {% endif %}
 
-<section class="pay-card help-lookup-card">
-  <form method="post" action="/help/line" class="pay-form help-lookup-form">
+<section class="pay-card help-lookup-card" id="phone">
+  <form method="post" action="/help/railtel_check" class="pay-form help-lookup-form">
     <div class="help-phone-row">
       <label class="pay-label" for="phone">
         Registered mobile
@@ -62,4 +67,6 @@
 </section>
 {% endblock %}
 
-{% block footer %}{% endblock %}
+{% block footer %}
+<a href="/help">← All help · ಎಲ್ಲಾ ಸಹಾಯ</a>
+{% endblock %}

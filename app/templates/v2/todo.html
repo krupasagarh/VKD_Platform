@@ -1,0 +1,299 @@
+{% extends "v2/base.html" %}
+{% from "_wa_icon.html" import wa_icon %}
+{% set active = "todo" %}
+{% block title %}ToDo · VK Digital{% endblock %}
+
+{% block header %}
+<header class="v2-header">
+  <div class="v2-header-top">
+    <a class="v2-back" href="/v2/menu" aria-label="Back">←</a>
+    <div class="v2-header-main">
+      <div class="v2-route">ToDo</div>
+      <div class="v2-subline">{{ board.open_n }} open · admin</div>
+    </div>
+  </div>
+</header>
+{% endblock %}
+
+{% block content %}
+<div class="todo-page">
+<div class="v2-chips todo-chips">
+  <a href="/v2/todo?view=open" class="v2-chip {% if view == 'open' %}on{% endif %}">Open {{ board.open_n }}</a>
+  <a href="/v2/todo?view=done" class="v2-chip {% if view == 'done' %}on{% endif %}">Done {{ board.done_n }}</a>
+  <a href="/v2/todo?view=all" class="v2-chip {% if view == 'all' %}on{% endif %}">All</a>
+</div>
+
+<script type="application/json" id="todo-share-json">{{ board.share_text|tojson }}</script>
+
+{% if view != 'done' %}
+  {% for g in board.groups %}
+  <section class="todo-group" data-group-id="{{ g.id }}">
+    <div class="todo-group-head">
+      <h2>{{ g.name }} <span class="todo-count">{{ (board.by_group.get(g.id) or [])|length }}</span></h2>
+      <details class="todo-group-menu">
+        <summary class="v2-action">Manage</summary>
+        <div class="todo-group-panel">
+          <form method="post" action="/v2/todo/groups/{{ g.id }}" class="todo-inline-form">
+            <input name="name" value="{{ g.name }}" required>
+            <button type="submit" class="v2-action v2-action-open">Rename</button>
+          </form>
+          <form method="post" action="/v2/todo/groups/{{ g.id }}/delete" class="todo-inline-form"
+                onsubmit="return confirm('Delete this group? Tasks move to another group.');">
+            <button type="submit" class="v2-action todo-danger">Delete group</button>
+          </form>
+        </div>
+      </details>
+    </div>
+    <ol class="todo-list" data-group-id="{{ g.id }}">
+      {% for item in board.by_group.get(g.id) or [] %}
+      <li class="todo-item todo-pri-{{ item.priority }}" id="todo-{{ item.id }}" data-todo-id="{{ item.id }}" draggable="true">
+        <button type="button" class="todo-open" aria-expanded="false">
+          <span class="todo-title">{{ item.title }}</span>
+        </button>
+        <div class="todo-detail" hidden>
+          <div class="todo-facts">
+            <span class="todo-pill todo-pill-{{ item.priority }}">{{ priority_labels.get(item.priority, item.priority) }}</span>
+            {% if item.eta_label %}
+            <span class="todo-eta{% if item.overdue %} is-late{% endif %}">ETA {{ item.eta_label }}</span>
+            {% endif %}
+          </div>
+          {% if item.customers %}
+          <div class="todo-block">
+            <div class="todo-block-label">Customer</div>
+            <div class="todo-tags">
+              {% for c in item.customers %}
+              <span class="todo-tag">
+                <a href="/customers/{{ c.id }}">{{ c.name }}</a>
+                <form method="post" action="/v2/todo/{{ item.id }}/customers/{{ c.id }}/remove">
+                  <button type="submit" title="Remove tag" aria-label="Remove {{ c.name }}">×</button>
+                </form>
+              </span>
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
+          <div class="todo-block">
+            <div class="todo-block-label">Position</div>
+            <div class="v2-action-bar todo-toolbar">
+              <form method="post" action="/v2/todo/{{ item.id }}/done" class="todo-done-form">
+                <button type="submit" class="v2-action v2-action-collect">Done</button>
+              </form>
+              <form method="post" action="/v2/todo/{{ item.id }}/move">
+                <button type="submit" class="v2-action">Up</button>
+              </form>
+              <form method="post" action="/v2/todo/{{ item.id }}/move">
+                <button type="submit" class="v2-action">Down</button>
+              </form>
+              <form method="post" action="/v2/todo/{{ item.id }}/move" class="todo-move-group">
+                <select class="v2-action todo-select" name="group_id" onchange="this.form.submit()" aria-label="Group">
+                  {% for og in board.groups %}
+                  <option value="{{ og.id }}" {% if og.id == g.id %}selected{% endif %}>{{ og.name }}</option>
+                  {% endfor %}
+                </select>
+              </form>
+              <button type="button" class="v2-action todo-edit-toggle" aria-expanded="false" aria-controls="todo-edit-{{ item.id }}">Edit</button>
+              <button type="button" class="wa-btn todo-wa-icon todo-share-one" data-todo-id="{{ item.id }}" title="WhatsApp" aria-label="WhatsApp">{{ wa_icon(18) }}</button>
+            </div>
+          </div>
+          <div class="todo-edit" id="todo-edit-{{ item.id }}" hidden>
+            <form method="post" action="/v2/todo/{{ item.id }}" class="todo-edit-form">
+              <label class="todo-label">Task
+                <textarea name="title" rows="2">{{ item.title }}</textarea>
+              </label>
+              <div class="todo-add-row todo-edit-row">
+                <label class="todo-label">Priority
+                  <select name="priority">
+                    {% for p in priorities %}
+                    <option value="{{ p }}" {% if item.priority == p %}selected{% endif %}>{{ priority_labels[p] }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label class="todo-label">ETA
+                  <input type="date" name="eta_date" value="{{ item.eta_date }}">
+                </label>
+              </div>
+              <button type="submit" class="v2-action v2-action-open">Save</button>
+            </form>
+            <form method="post" action="/v2/todo/{{ item.id }}/delete" onsubmit="return confirm('Delete this task?');">
+              <button type="submit" class="v2-action todo-danger">Delete task</button>
+            </form>
+          </div>
+          <div class="todo-files">
+            <div class="todo-block-label">Files</div>
+            {% for f in item.files or [] %}
+            <div class="todo-file">
+              {% if f.is_image %}
+              <a href="{{ f.url }}" target="_blank" rel="noopener">
+                <img src="{{ f.url }}" alt="{{ f.original_name }}">
+              </a>
+              {% endif %}
+              <div class="todo-file-meta">
+                <a href="{{ f.url }}" target="_blank" rel="noopener">{{ f.original_name }}</a>
+                <span>{{ f.size_label }}</span>
+                <form method="post" action="/v2/todo/{{ item.id }}/files/{{ f.id }}/delete">
+                  <button type="submit" class="v2-action">Remove</button>
+                </form>
+              </div>
+            </div>
+            {% else %}
+            <p class="todo-file-empty">No files yet.</p>
+            {% endfor %}
+            <form method="post" action="/v2/todo/{{ item.id }}/files" enctype="multipart/form-data" class="todo-file-form">
+              <label class="v2-action todo-file-pick">
+                Choose file
+                <input type="file" name="file" required>
+              </label>
+              <span class="todo-file-name">No file chosen</span>
+              <button type="submit" class="v2-action v2-action-open">Upload</button>
+            </form>
+          </div>
+          <div class="todo-comments">
+            <div class="todo-block-label">Notes</div>
+            {% for c in item.comments %}
+            <div class="todo-comment">
+              <div class="todo-comment-body">{{ c.body }}</div>
+              <div class="todo-comment-meta">
+                <span>{{ c.created_by or "admin" }} · {{ c.created_at|nice_datetime }}</span>
+                <form method="post" action="/v2/todo/{{ item.id }}/comments/{{ c.id }}/delete">
+                  <button type="submit" class="v2-action">Remove</button>
+                </form>
+              </div>
+            </div>
+            {% endfor %}
+            <form method="post" action="/v2/todo/{{ item.id }}/comment" class="todo-comment-form">
+              <input name="body" placeholder="Add comments for the task" required>
+              <button type="submit" class="v2-action v2-action-open">Add note</button>
+            </form>
+          </div>
+          <script type="application/json" id="todo-share-{{ item.id }}">{{ item.share_text|tojson }}</script>
+        </div>
+      </li>
+      {% else %}
+      <li class="todo-empty">No open tasks</li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endfor %}
+{% endif %}
+
+{% if view != 'open' %}
+<section class="todo-group">
+  <div class="todo-group-head"><h2>Done <span class="todo-count">{{ board.done_items|length }}</span></h2></div>
+  <ol class="todo-list">
+    {% for item in board.done_items %}
+    <li class="todo-item todo-done" id="todo-{{ item.id }}" data-todo-id="{{ item.id }}">
+      <button type="button" class="todo-open" aria-expanded="false">
+        <span class="todo-title">{{ item.title }}</span>
+      </button>
+      <div class="todo-detail" hidden>
+        {% if item.customers %}
+        <div class="todo-block">
+          <div class="todo-block-label">Customer</div>
+          <div class="todo-tags">
+            {% for c in item.customers %}
+            <span class="todo-tag"><a href="/customers/{{ c.id }}">{{ c.name }}</a></span>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+        {% if item.files %}
+        <div class="todo-files">
+          <div class="todo-block-label">Files</div>
+          {% for f in item.files %}
+          <div class="todo-file">
+            {% if f.is_image %}
+            <a href="{{ f.url }}" target="_blank" rel="noopener">
+              <img src="{{ f.url }}" alt="{{ f.original_name }}">
+            </a>
+            {% endif %}
+            <div class="todo-file-meta">
+              <a href="{{ f.url }}" target="_blank" rel="noopener">{{ f.original_name }}</a>
+              <span>{{ f.size_label }}</span>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if item.comments %}
+        <div class="todo-comments">
+          <div class="todo-block-label">Notes</div>
+          {% for c in item.comments %}
+          <div class="todo-comment"><div class="todo-comment-body">{{ c.body }}</div></div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="v2-action-bar todo-toolbar">
+          <form method="post" action="/v2/todo/{{ item.id }}/reopen">
+            <button type="submit" class="v2-action v2-action-open">Reopen</button>
+          </form>
+          <button type="button" class="wa-btn todo-wa-icon todo-share-one" data-todo-id="{{ item.id }}" title="WhatsApp" aria-label="WhatsApp">{{ wa_icon(18) }}</button>
+        </div>
+        <script type="application/json" id="todo-share-{{ item.id }}">{{ item.share_text|tojson }}</script>
+      </div>
+    </li>
+    {% else %}
+    <li class="todo-empty">No completed tasks yet</li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
+
+{% if view != 'done' %}
+<section class="todo-add-wrap">
+  <button type="button" class="todo-add-toggle" id="todo-add-toggle" aria-expanded="false" aria-controls="todo-add-panel">Add ToDo</button>
+  <section class="todo-add v2-card" id="todo-add-panel" hidden>
+    <form id="todo-add-form" method="post" action="/v2/todo" class="todo-add-form">
+      <label class="todo-label">New task
+        <textarea name="title" id="todo-title" rows="2" required placeholder="Call Pavan for balance"></textarea>
+      </label>
+      <div class="todo-add-row">
+        <label class="todo-label">Priority
+          <select name="priority">
+            {% for p in priorities %}
+            <option value="{{ p }}" {% if p == 'normal' %}selected{% endif %}>{{ priority_labels[p] }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="todo-label">ETA
+          <input type="date" name="eta_date" value="{{ board.today }}">
+        </label>
+        <label class="todo-label">Group
+          <select name="group_id">
+            {% for g in board.groups %}
+            <option value="{{ g.id }}">{{ g.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <input type="hidden" name="customer_ids" id="todo-customer-ids" value="">
+      <div id="todo-match" class="todo-match" hidden>
+        <p class="todo-match-q" id="todo-match-q"></p>
+        <div id="todo-match-list" class="todo-match-list"></div>
+        <button type="button" class="todo-linkish" id="todo-match-skip">Not a VK customer</button>
+      </div>
+      <div id="todo-pending-tags" class="todo-tags"></div>
+      <button type="submit" class="v2-action v2-action-collect todo-save-task">Save task</button>
+    </form>
+  </section>
+</section>
+
+<form method="post" action="/v2/todo/groups" class="todo-new-group">
+  <input name="name" placeholder="New group name" required>
+  <button type="submit" class="v2-action">Add group</button>
+</form>
+{% endif %}
+
+<section class="todo-share v2-card">
+  <div class="todo-block-label">Send this list on WhatsApp</div>
+  <div class="todo-share-row">
+    <input id="todo-share-phone" type="tel" inputmode="tel" placeholder="WhatsApp number, or leave blank to pick a chat" autocomplete="tel">
+    <button type="button" class="wa-btn todo-wa-icon" id="todo-share-btn" title="WhatsApp" aria-label="WhatsApp">{{ wa_icon(18) }}</button>
+  </div>
+  <p class="todo-share-hint">Leave the number empty to choose any chat in WhatsApp.</p>
+</section>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="/static/todo.js?v=8"></script>
+{% endblock %}

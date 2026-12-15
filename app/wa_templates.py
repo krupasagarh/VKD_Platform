@@ -18,6 +18,7 @@ SETTING_PREFIX = "wa_template."
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
 
 _SIGN_OFF = "Thanks,\nVK DIGITAL"
+_HW_SIGN = "ಧನ್ಯವಾದಗಳು / Thanks,\nVK DIGITAL"
 
 TEMPLATES: list[dict] = [
     # ---------------------------------------------------------------- customers
@@ -45,6 +46,39 @@ TEMPLATES: list[dict] = [
         ),
     },
     {
+        "key": "payment_received_hathway",
+        "group": "customer",
+        "label": "Payment confirmation (Hathway)",
+        "used_for": "After a Hathway cable TV payment is collected — Kannada first, then English. Railtel still uses the English payment confirmation.",
+        "placeholders": {
+            "name": "Customer name",
+            "amount": "Amount, e.g. ₹500 (English)",
+            "amount_kn": "Amount in the Kannada line, e.g. ₹500",
+            "balance_line_kn": "Kannada balance line, or empty",
+            "balance_line": "English balance line, or empty",
+            "renew_line_kn": "Kannada renewal line when a renew was queued",
+            "renew_line": "English renewal line when a renew was queued",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿಗಾಗಿ {amount_kn} ಸ್ವೀಕರಿಸಲಾಗಿದೆ.\n"
+            "{balance_line_kn}\n"
+            "{renew_line_kn}\n"
+            "ಯಾವುದೇ ಸಮಸ್ಯೆ ಇದ್ದರೆ ದಯವಿಟ್ಟು ಕರೆ ಅಥವಾ ಮೆಸೇಜ್ ಮಾಡಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Received {amount} for your Hathway cable TV.\n"
+            "{balance_line}\n"
+            "{renew_line}\n"
+            "Please call or msg if there is any issue.\n"
+            "\n"
+            "ಧನ್ಯವಾದಗಳು / Thanks,\n"
+            "VK DIGITAL"
+        ),
+    },
+    {
         "key": "renew_followup",
         "group": "customer",
         "label": "Payment reminder",
@@ -58,6 +92,27 @@ TEMPLATES: list[dict] = [
             "\n"
             "Your {service} service has been renewed. Please make the payment/"
             "If already payment is done you can ignore this msg.\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "renew_followup_hathway",
+        "group": "customer",
+        "label": "Payment reminder (Hathway)",
+        "used_for": "Hathway “Payment reminder” — Kannada first, then English. Railtel still uses the English payment reminder.",
+        "placeholders": {
+            "name": "Customer name",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ ರಿಚಾರ್ಜ್ ಆಗಿದೆ. ದಯವಿಟ್ಟು ಪಾವತಿ ಮಾಡಿ. "
+            "ಈಗಾಗಲೇ ಪಾವತಿ ಆಗಿದ್ದರೆ ಈ ಮೆಸೇಜ್ ನಿರ್ಲಕ್ಷಿಸಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Your Hathway cable TV service has been renewed. Please make the payment/"
+            "If already payment is done you can ignore this msg.\n"
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -78,6 +133,27 @@ TEMPLATES: list[dict] = [
         ),
     },
     {
+        "key": "balance_reminder_hathway",
+        "group": "customer",
+        "label": "Balance due reminder (Hathway)",
+        "used_for": "Hathway balance reminder — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+            "amount": "Total balance, e.g. ₹1,200",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ ಬಾಕಿ ಇದೆ. ದಯವಿಟ್ಟು ಪಾವತಿ ಮಾಡಿ, ಸೇವೆ ನಿಲ್ಲದಂತೆ ನೋಡಿಕೊಳ್ಳಿ.\n"
+            "ಒಟ್ಟು ಬಾಕಿ: {amount}\n"
+            "\n"
+            "Hi {name},\n"
+            "Your Hathway cable TV's service balance amount with us is pending. "
+            "Please make the payment and help us in keeping the service uninterrupted.\n"
+            "Total Balance: {amount}\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
         "key": "expired",
         "group": "customer",
         "label": "Renewal reminder",
@@ -91,6 +167,25 @@ TEMPLATES: list[dict] = [
             "Hi {name},\n"
             "Your {service} {status_phrase}, please call or msg for renewing the services.\n"
             + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "expired_hathway",
+        "group": "customer",
+        "label": "Recharge reminder (Hathway)",
+        "used_for": "Hathway expired / recharge reminder — Kannada first, then English. Kannada uses ರಿಚಾರ್ಜ್, never ನವೀಕರಣ.",
+        "placeholders": {
+            "name": "Customer name",
+            "status_phrase_kn": "Kannada status, e.g. 15 Nov 2026 ರಂದು ಅವಧಿ ಮುಗಿದಿದೆ",
+            "status_phrase": "English status, e.g. expired on 15 Nov 2026",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ {status_phrase_kn}. ರಿಚಾರ್ಜ್‌ಗಾಗಿ ಕರೆ ಅಥವಾ ಮೆಸೇಜ್ ಮಾಡಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "Your Hathway cable TV {status_phrase}, please call or msg for renewing the services.\n"
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -112,6 +207,108 @@ TEMPLATES: list[dict] = [
         ),
     },
     {
+        "key": "expiring_tonight_hathway",
+        "group": "customer",
+        "label": "Expiring tonight (Hathway)",
+        "used_for": "Hathway expiring tonight — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+            "expiry_date": "Recharge / expiry date, e.g. 22 Nov 2026",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ ಇಂದು ರಾತ್ರಿ ಅವಧಿ ಮುಗಿಯುತ್ತದೆ ({expiry_date}). "
+            "ರಿಚಾರ್ಜ್‌ಗಾಗಿ ಮೆಸೇಜ್ ಮಾಡಿ ಅಥವಾ ಬೆಳಿಗ್ಗೆ ಕರೆ ಮಾಡಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Your Hathway cable TV is expiring tonight ({expiry_date}). Please let me know for renewal on msg "
+            "or you can call me morning.\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
+        "key": "expiring_soon",
+        "group": "customer",
+        "label": "Expiring in 2 days",
+        "used_for": "D-2 reminder two days before the renewal date.",
+        "placeholders": {
+            "name": "Customer name",
+            "service": "Service name",
+            "expiry_date": "Renewal / expiry date, e.g. 22 Nov 2026",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "Your {service} expires in 2 days ({expiry_date}). Please let me know for renewal on msg "
+            "or you can call me.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "expiring_soon_hathway",
+        "group": "customer",
+        "label": "Expiring in 2 days (Hathway)",
+        "used_for": "Hathway D-2 reminder — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+            "expiry_date": "Recharge / expiry date, e.g. 22 Nov 2026",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ 2 ದಿನಗಳಲ್ಲಿ ಅವಧಿ ಮುಗಿಯುತ್ತದೆ ({expiry_date}). "
+            "ರಿಚಾರ್ಜ್‌ಗಾಗಿ ಮೆಸೇಜ್ ಮಾಡಿ ಅಥವಾ ಕರೆ ಮಾಡಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Your Hathway cable TV expires in 2 days ({expiry_date}). Please let me know for renewal on msg "
+            "or you can call me.\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
+        "key": "expiring_tomorrow",
+        "group": "customer",
+        "label": "Expiring tomorrow",
+        "used_for": "D-1 reminder the day before the renewal date.",
+        "placeholders": {
+            "name": "Customer name",
+            "service": "Service name",
+            "expiry_date": "Renewal / expiry date, e.g. 22 Nov 2026",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "Your {service} expires tomorrow ({expiry_date}). Please let me know for renewal on msg "
+            "or you can call me.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "expiring_tomorrow_hathway",
+        "group": "customer",
+        "label": "Expiring tomorrow (Hathway)",
+        "used_for": "Hathway D-1 reminder — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+            "expiry_date": "Recharge / expiry date, e.g. 22 Nov 2026",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ ನಾಳೆ ಅವಧಿ ಮುಗಿಯುತ್ತದೆ ({expiry_date}). "
+            "ರಿಚಾರ್ಜ್‌ಗಾಗಿ ಮೆಸೇಜ್ ಮಾಡಿ ಅಥವಾ ಕರೆ ಮಾಡಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Your Hathway cable TV expires tomorrow ({expiry_date}). Please let me know for renewal on msg "
+            "or you can call me.\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
         "key": "line_help",
         "group": "customer",
         "label": "Line down helper",
@@ -119,7 +316,7 @@ TEMPLATES: list[dict] = [
         "placeholders": {
             "name": "Customer name",
             "service": "Service name",
-            "help_url": "Public helper link, e.g. https://vkdigital.tipturbroadband.in/help/line",
+            "help_url": "Public helper link, e.g. https://vkdigital.tipturbroadband.in/help/railtel_check",
         },
         "default": (
             "Hi {name},\n"
@@ -127,6 +324,76 @@ TEMPLATES: list[dict] = [
             "Internet not working? Open this link. We will check your line and raise a visit if needed.\n"
             "{help_url}\n"
             "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "cable_help",
+        "group": "customer",
+        "label": "STB not working",
+        "used_for": "Send when a customer reports Hathway STB / cable TV down — they tap the link and answer screen, LED, HDMI.",
+        "placeholders": {
+            "name": "Customer name",
+            "service": "Service name",
+            "help_url": "Public helper link, e.g. https://vkdigital.tipturbroadband.in/help/cable_tv_check",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "STB ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲವೇ? ಈ ಲಿಂಕ್ ತೆರೆಯಿರಿ. ಪ್ಯಾಕ್ ಪರಿಶೀಲಿಸಿ, ಬೇಕಾದರೆ ವಿಜಿಟ್ ಏರ್ಪಡಿಸುತ್ತೇವೆ.\n"
+            "Hathway ಮಾಸಿಕ ಪೋಸ್ಟ್‌ಪೇಡ್ — ನೀವು ಕಳೆದ ತಿಂಗಳ ಬಿಲ್ ರಿಚಾರ್ಜ್ ಸಮಯದಲ್ಲಿ ಪಾವತಿ ಮಾಡುತ್ತೀರಿ, ಪ್ರೀಪೇಡ್ ಅಲ್ಲ.\n"
+            "{help_url}\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "STB not working? Open this link. We will check your pack and raise a visit if needed.\n"
+            "Hathway is monthly postpaid — you pay last month's bill at recharge, not a prepaid recharge.\n"
+            "{help_url}\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
+        "key": "google_review",
+        "group": "customer",
+        "label": "Ask Google review",
+        "used_for": "Optional — send from the WhatsApp menu when you want to ask a happy customer for a Google review. Not sent automatically.",
+        "placeholders": {
+            "name": "Customer name",
+            "review_url": "Google listing / write-a-review link",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "If you are happy with our service, a Google review would mean a lot. "
+            "It helps other families in Tiptur find us, and it motivates our team to keep the service top notch.\n"
+            "\n"
+            "{review_url}\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "google_review_hathway",
+        "group": "customer",
+        "label": "Ask Google review (Hathway)",
+        "used_for": "Hathway Google review ask — Kannada first, then English. Staff send this only when they choose.",
+        "placeholders": {
+            "name": "Customer name",
+            "review_url": "Google listing / write-a-review link",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಮ್ಮ ಸೇವೆ ಇಷ್ಟವಾದರೆ Google ರಿವ್ಯೂ ಕೊಡಿ. ತಿಪಟೂರಿನ ಇತರ ಕುಟುಂಬಗಳಿಗೆ ಸಹಾಯವಾಗುತ್ತದೆ, "
+            "ನಮ್ಮ ತಂಡಕ್ಕೆ ಸೇವೆ ಉತ್ತಮವಾಗಿಡಲು ಪ್ರೋತ್ಸಾಹ.\n"
+            "\n"
+            "{review_url}\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "If you are happy with our service, a Google review would mean a lot. "
+            "It helps other families in Tiptur find us, and it motivates our team to keep the service top notch.\n"
+            "\n"
+            "{review_url}\n"
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -143,6 +410,23 @@ TEMPLATES: list[dict] = [
             "Hi {name},\n"
             "Your {service} has renewed/recharged, {up_line}. If not please call or msg\n"
             + _SIGN_OFF
+        ),
+    },
+    {
+        "key": "renewed_hathway",
+        "group": "customer",
+        "label": "Recharged (Hathway)",
+        "used_for": "Sent automatically after a Hathway portal recharge succeeds — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ ರಿಚಾರ್ಜ್ ಆಗಿದೆ, ಶೀಘ್ರದಲ್ಲೇ ಸೇವೆ ಸರಿಯಾಗುತ್ತದೆ. ಇಲ್ಲದಿದ್ದರೆ ಕರೆ ಅಥವಾ ಮೆಸೇಜ್ ಮಾಡಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "Your Hathway cable TV has renewed/recharged, it should be up in few min. If not please call or msg\n"
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -202,6 +486,32 @@ TEMPLATES: list[dict] = [
         ),
     },
     {
+        "key": "complaint_customer_hathway",
+        "group": "customer",
+        "label": "Complaint — technician assigned (Hathway)",
+        "used_for": "Hathway complaint assigned — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+            "title": "Complaint title",
+            "technician": "Assigned technician",
+            "raised": "When the complaint was raised, e.g. 14 Nov 2026, 9:12 AM",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ ದೂರು ({title}) ನೋಂದಾಯಿಸಲಾಗಿದೆ. "
+            "ನಮ್ಮ ಟೆಕ್ನಿಷಿಯನ್ {technician} ನಿಯೋಜಿಸಲಾಗಿದೆ, ಶೀಘ್ರದಲ್ಲೇ ಸಂಪರ್ಕಿಸುತ್ತಾರೆ.\n"
+            "ದೂರು ದಿನಾಂಕ: {raised}\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Your complaint ({title}) has been registered. "
+            "Our technician {technician} has been assigned and will contact you shortly.\n"
+            "Raised on: {raised}\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
         "key": "complaint_fixed_customer",
         "group": "customer",
         "label": "Complaint — fixed",
@@ -233,6 +543,50 @@ TEMPLATES: list[dict] = [
         ),
     },
     {
+        "key": "complaint_fixed_customer_hathway",
+        "group": "customer",
+        "label": "Complaint — fixed (Hathway)",
+        "used_for": "Hathway complaint fixed — Kannada first, then English.",
+        "placeholders": {
+            "name": "Customer name",
+            "title": "Complaint title",
+            "technician": "Who fixed it",
+            "fix": "How it was fixed",
+            "rating_link": "Link where the customer rates the service (1–5 stars)",
+            "raised": "When the complaint was raised",
+            "fixed_at": "When it was fixed",
+            "fix_time": "How long the fix took, e.g. 3 h 10 min",
+        },
+        "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ ದೂರು ({title}) ನಮ್ಮ ಟೆಕ್ನಿಷಿಯನ್ {technician} ಅವರಿಂದ ಸರಿಪಡಿಸಲಾಗಿದೆ. "
+            "ನಿಮ್ಮ ಸೇವೆ ಈಗ ಕೆಲಸ ಮಾಡುತ್ತಿದೆ.\n"
+            "\n"
+            "ದೂರು ದಿನಾಂಕ: {raised}\n"
+            "ಸರಿಪಡಿಸಿದ ದಿನಾಂಕ: {fixed_at}\n"
+            "ಸಮಯ: {fix_time}\n"
+            "\n"
+            "ನಮ್ಮ ಸೇವೆ ಹೇಗಿತ್ತು? ರೇಟ್ ಮಾಡಿ (5 ಸೆಕೆಂಡ್): {rating_link}\n"
+            "\n"
+            "ಇನ್ನೂ ಸಮಸ್ಯೆ ಇದ್ದರೆ ಈ ಮೆಸೇಜ್‌ಗೆ ಉತ್ತರಿಸಿ.\n"
+            "\n"
+            "Hi {name},\n"
+            "\n"
+            "Your complaint ({title}) has been fixed by our technician {technician}. "
+            "Your service is up and working now.\n"
+            "\n"
+            "Raised on: {raised}\n"
+            "Fixed on: {fixed_at}\n"
+            "Fixed in: {fix_time}\n"
+            "\n"
+            "How did we do? Please rate us (takes 5 seconds): {rating_link}\n"
+            "\n"
+            "If you still face any issue, please reply to this message.\n"
+            "\n" + _HW_SIGN
+        ),
+    },
+    {
         "key": "outage_notice",
         "group": "customer",
         "label": "Area outage",
@@ -244,6 +598,15 @@ TEMPLATES: list[dict] = [
             "eta": "Expected restore time",
         },
         "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ ಪ್ರದೇಶದಲ್ಲಿ ({area}) ಕೇಬಲ್ ದೋಷವಿದೆ, ಟಿವಿ ಸೇವೆ ನಿಂತಿರಬಹುದು.\n"
+            "ಕಾರಣ: {reason}\n"
+            "ನಮ್ಮ ತಂಡ ಕೆಲಸ ಮಾಡುತ್ತಿದೆ.\n"
+            "ನಿರೀಕ್ಷಿತ ಸಮಯ: {eta}\n"
+            "\n"
+            "ದೂರು ಹಾಕಬೇಕಾಗಿಲ್ಲ — ಸೇವೆ ಸರಿಯಾದ ತಕ್ಷಣ ಮೆಸೇಜ್ ಮಾಡುತ್ತೇವೆ.\n"
+            "\n"
             "Hi {name},\n"
             "\n"
             "There is a cable fault in your area ({area}), so your TV service may be down.\n"
@@ -252,7 +615,7 @@ TEMPLATES: list[dict] = [
             "Expected back by: {eta}\n"
             "\n"
             "No need to raise a complaint — we will message you as soon as it is restored.\n"
-            "\n" + _SIGN_OFF
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -267,13 +630,20 @@ TEMPLATES: list[dict] = [
             "reason": "What work is planned",
         },
         "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ ಪ್ರದೇಶದಲ್ಲಿ ({area}) ಕೇಬಲ್ ನೆಟ್‌ವರ್ಕ್ ನಿರ್ವಹಣೆ ಯೋಜಿಸಲಾಗಿದೆ.\n"
+            "ಯಾವಾಗ: {when}\n"
+            "ಕೆಲಸ: {reason}\n"
+            "ಈ ಸಮಯದಲ್ಲಿ ಟಿವಿ ಸೇವೆ ನಿಂತಿರಬಹುದು. ತೊಂದರೆಗೆ ಕ್ಷಮಿಸಿ.\n"
+            "\n"
             "Hi {name},\n"
             "\n"
             "We have planned maintenance on the cable network in your area ({area}).\n"
             "When: {when}\n"
             "Work: {reason}\n"
             "Your TV service may be off during this time. Sorry for the trouble.\n"
-            "\n" + _SIGN_OFF
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -286,12 +656,18 @@ TEMPLATES: list[dict] = [
             "area": "Area name typed by the office",
         },
         "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಿಮ್ಮ ಪ್ರದೇಶದಲ್ಲಿ ({area}) ಕೇಬಲ್ ಸೇವೆ ಸರಿಯಾಗಿದೆ.\n"
+            "ಟಿವಿಯಲ್ಲಿ ಸಿಗ್ನಲ್ ಇಲ್ಲದಿದ್ದರೆ STB ಒಂದು ಬಾರಿ ಆಫ್-ಆನ್ ಮಾಡಿ. "
+            "ಇನ್ನೂ ಸಮಸ್ಯೆ ಇದ್ದರೆ ಈ ಮೆಸೇಜ್‌ಗೆ ಉತ್ತರಿಸಿ.\n"
+            "\n"
             "Hi {name},\n"
             "\n"
             "The cable service in your area ({area}) is restored and working now.\n"
             "If your TV still shows no signal, switch the set-top box off and on once. "
             "Still a problem? Reply to this message.\n"
-            "\n" + _SIGN_OFF
+            "\n" + _HW_SIGN
         ),
     },
     # ------------------------------------------------------------- team alerts
@@ -391,6 +767,14 @@ TEMPLATES: list[dict] = [
 
 TEMPLATES_BY_KEY: dict[str, dict] = {t["key"]: t for t in TEMPLATES}
 
+
+def resolve_customer_key(key: str, *, hathway: bool) -> str:
+    """Use the Kannada+English Hathway variant when it exists."""
+    if not hathway:
+        return key
+    alt = f"{key}_hathway"
+    return alt if alt in TEMPLATES_BY_KEY else key
+
 GROUP_LABELS = {
     "customer": "Messages to customers",
     "team": "Alerts to technicians",
@@ -405,6 +789,10 @@ SAMPLE_VALUES: dict[str, str] = {
     "balance": "₹200",
     "balance_line": "Balance due now: ₹200.",
     "renew_line": "Renewal will be processed shortly.",
+    "amount_kn": "₹500",
+    "balance_line_kn": "ಯಾವುದೇ ಬಾಕಿ ಇಲ್ಲ. ಧನ್ಯವಾದಗಳು.",
+    "renew_line_kn": "ಶೀಘ್ರದಲ್ಲೇ ರಿಚಾರ್ಜ್ ಮಾಡಲಾಗುವುದು.",
+    "status_phrase_kn": "15 Nov 2026 ರಂದು ಅವಧಿ ಮುಗಿದಿದೆ",
     "up_line": "Internet would be up in few min",
     "invoice_no": "RWKA09-26-014710",
     "download_url": "https://vkdigital.tipturbroadband.in/railtel-invoices/12/pdf",
@@ -412,6 +800,7 @@ SAMPLE_VALUES: dict[str, str] = {
     "technician": "Dilip",
     "fix": "Wire cut restored",
     "rating_link": "https://vkdigital.tipturbroadband.in/rate/k3J9xQ",
+    "review_url": "https://share.google/hPxbK6gulIvNYKlSQ",
     "raised": "14 Nov 2026, 9:12 AM",
     "fixed_at": "14 Nov 2026, 12:22 PM",
     "fix_time": "3 h 10 min",

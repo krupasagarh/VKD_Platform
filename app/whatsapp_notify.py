@@ -29,8 +29,10 @@ SEND_NOW_KINDS = {
     "renewed": "Renewed",
     "expired": "Renewal reminder",
     "tonight": "Expiring tonight",
+    "d2": "Expiring in 2 days",
     "reminder": "Payment reminder",
     "line_help": "Line down helper",
+    "cable_help": "STB not working",
 }
 _DEDUPE_SECONDS = 120
 _recent_sends: dict[tuple[int, str], float] = {}
@@ -356,6 +358,11 @@ def send_now(
             customer_id=customer_id, provider=provider, connection_id=connection_id,
             template_key="expiring_tonight", kind="tonight",
         )
+    if kind == "d2":
+        return _send_template(
+            customer_id=customer_id, provider=provider, connection_id=connection_id,
+            template_key="expiring_soon", kind="d2",
+        )
     if kind == "reminder":
         return _send_template(
             customer_id=customer_id, provider=provider, connection_id=connection_id,
@@ -365,6 +372,11 @@ def send_now(
         return _send_template(
             customer_id=customer_id, provider=provider or "railtel", connection_id=connection_id,
             template_key="line_help", kind="line_help",
+        )
+    if kind == "cable_help":
+        return _send_template(
+            customer_id=customer_id, provider=provider or "hathway", connection_id=connection_id,
+            template_key="cable_help", kind="cable_help",
         )
     return {"ok": False, "error": "Unknown WhatsApp message."}
 
@@ -386,7 +398,7 @@ def _send_template(
     provider = provider or _connection_provider(connection_id)
     providers_csv = None if provider else _customer_providers_csv(customer_id)
     extra: dict = {}
-    if template_key == "expiring_tonight":
+    if template_key in ("expiring_tonight", "expiring_soon", "expiring_tomorrow"):
         with connection() as conn:
             expiry = repo.customer_renewal_expiry(
                 conn,
@@ -400,6 +412,10 @@ def _send_template(
         from .line_help import public_url
 
         extra["help_url"] = public_url()
+    if template_key == "cable_help":
+        from .cable_help import public_url as cable_public_url
+
+        extra["help_url"] = cable_public_url()
     text = simple_customer_text(
         template_key, cust["name"], provider, providers_csv=providers_csv, **extra
     )
@@ -435,10 +451,14 @@ def _deliver(
             note = f"Renewal reminder WhatsApp sent to {last10}"
         elif kind == "tonight":
             note = f"Expiring tonight WhatsApp sent to {last10}"
+        elif kind == "d2":
+            note = f"Expiring in 2 days WhatsApp sent to {last10}"
         elif kind == "reminder":
             note = f"Payment reminder WhatsApp sent to {last10}"
         elif kind == "line_help":
             note = f"Line-down helper WhatsApp sent to {last10}"
+        elif kind == "cable_help":
+            note = f"STB helper WhatsApp sent to {last10}"
         elif kind == "complaint_assigned":
             note = f"Complaint technician WhatsApp sent to {last10}"
         elif kind == "complaint_fixed":
@@ -620,14 +640,15 @@ def _customer_complaint_text(ctx: dict, cust: dict) -> str:
     row = ctx["row"]
     event = ctx["event"]
     assigned_to = ctx.get("assigned_to") or ""
-    actor = ""
-    # actor is baked into customer_text already for the primary; rebuild from row.
+    cid = cust.get("id") or row["customer_id"]
+    providers_csv = _customer_providers_csv(int(cid)) if cid else None
     if event in {"opened", "assigned"} and ctx.get("agent_id") and assigned_to.strip():
         return complaint_technician_assigned_whatsapp_text(
             cust.get("name"),
             title=row["title"],
             technician=assigned_to,
             raised_at=ctx.get("raised_at") or row["created_at"],
+            providers_csv=providers_csv,
         )
     if event == "fixed":
         tagged = ctx.get("tagged") or []
@@ -643,6 +664,7 @@ def _customer_complaint_text(ctx: dict, cust: dict) -> str:
             rating_link=rating_link,
             raised_at=ctx.get("raised_at") or row["created_at"],
             fixed_at=ctx.get("fixed_at"),
+            providers_csv=providers_csv,
         )
     return ""
 
@@ -730,12 +752,18 @@ def _complaint_context(
             raised_at=raised_at,
         )
     customer_text = ""
+    providers_csv = (
+        _customer_providers_csv(int(row["customer_id"]))
+        if len(tagged) <= 1 and row["customer_id"]
+        else None
+    )
     if agent_id and (assigned_to or "").strip() and event_key in {"opened", "assigned"}:
         customer_text = complaint_technician_assigned_whatsapp_text(
             row["customer_name"],
             title=row["title"],
             technician=assigned_to,
             raised_at=raised_at,
+            providers_csv=providers_csv,
         )
     elif event_key == "fixed":
         customer_text = complaint_fixed_whatsapp_text(
@@ -749,6 +777,7 @@ def _complaint_context(
             ),
             raised_at=raised_at,
             fixed_at=fixed_at,
+            providers_csv=providers_csv,
         )
 
     agent_phone = _agent_phone(int(agent_id) if agent_id else None)

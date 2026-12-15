@@ -370,7 +370,18 @@ def _account_for(provider: str, connection_id: int | None = None) -> str | None:
             acc = (row["portal_account_id"] or "").strip()
             if acc:
                 return acc
+        # Empty portal_account_id = VK Digital customer — do not use Kalpataru override.
+        value = settings.railtel_account
+        return value or None
     if provider == "railtel":
+        # Dealer-scoped jobs (wallet / sync / online): temporary Kalpataru checkbox.
+        from ..db import connection
+        from ..railtel_accounts import get_railtel_portal_override
+
+        with connection() as conn:
+            override = get_railtel_portal_override(conn)
+        if override:
+            return override
         value = settings.railtel_account
     elif provider == "hathway":
         value = settings.hathway_account
@@ -619,6 +630,7 @@ def _railtel_live(
         return _load("portal", "check_railtel_portal")(
             upstream_id,
             account_id=account_id,
+            extra_candidates=extras.get("extra_candidates"),
             force_term=upstream_id.strip().lower() in _railtel_term_logins(),
         )
     if action == "clear_session":
