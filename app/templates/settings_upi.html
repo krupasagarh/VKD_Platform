@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "settings" %}
-{% block title %}Customer pay · VK Platform{% endblock %}
+{% block title %}Customer pay · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -29,7 +29,7 @@
         </div>
         <div class="field">
           <label>Payee name (shown in UPI apps)</label>
-          <input type="text" name="upi_payee" value="{{ payee }}" placeholder="VK DIGITAL">
+          <input type="text" name="upi_payee" value="{{ payee }}" placeholder="{{ brand_name()|upper }}">
         </div>
       </div>
       <div class="field" style="margin-top:12px">

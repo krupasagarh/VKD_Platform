@@ -8,6 +8,10 @@
 {% set mode_labels = {"cash": "Cash", "upi": "UPI (agent)", "scanner": "Scanner / shop QR", "owner_upi": "UPI to " ~ (owner_name or "owner"), "bank": "Bank", "gateway": "Card", "cheque": "Cheque"} %}
 {% set follow_manual = followups | selectattr('followup_kind', 'equalto', 'manual') | list %}
 {% set follow_renew = followups | rejectattr('followup_kind', 'equalto', 'manual') | list %}
+{% set follow_due = namespace(paise=0) %}
+{% for b in followups %}
+  {% set follow_due.paise = follow_due.paise + (b.total_paise - b.paid_paise) %}
+{% endfor %}
 {% set follow_map = {} %}
 {% for b in follow_renew %}
   {% if b.connection_id %}
@@ -18,6 +22,15 @@
 {% set collect_label = "Mark collected" if follow_renew else "Collect" %}
 {% set otp_pending = jobs | selectattr('status', 'equalto', 'awaiting_otp') | list %}
 {% set pending_jobs = jobs | selectattr('status', 'equalto', 'awaiting_confirm') | list %}
+{% set pending_approve_ns = namespace(jobs=[]) %}
+{% for j in pending_jobs %}
+  {% if j.action in ['renew', 'activate'] and (j.collect_later or j.payment_id) %}
+    {% set pending_approve_ns.jobs = pending_approve_ns.jobs + [j] %}
+  {% endif %}
+{% endfor %}
+{% set pending_approve_jobs = pending_approve_ns.jobs %}
+{% set watch_job = request.query_params.get('watch_job', '') %}
+{% set watch_kind = request.query_params.get('watch_kind', '') %}
 {% set ns = namespace(last_paid=none, last_renew=none, tel_href="", expiry_conn_id=none, expiry_best=none, cover_expiry="", code_dup=false, locality="") %}
 {% for p in payments %}
   {% if ns.last_paid is none and (p.mode or '')|lower != 'adjustment' %}
@@ -58,7 +71,7 @@
 {% elif digits %}
   {% set ns.tel_href = "tel:" ~ digits %}
 {% endif %}
-{% block title %}{{ customer.name }} · VK Digital{% endblock %}
+{% block title %}{{ customer.name }} · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="cd-page">
@@ -71,7 +84,28 @@
   </nav>
   <div class="cd-head-row">
     <div class="cd-head-id">
-      <h1 class="cd-name">{{ customer.name }}</h1>
+      <div class="cd-name-row">
+        <h1 class="cd-name">{{ customer.name }}</h1>
+        {% if customer.lat is not none and customer.lng is not none %}
+        <a class="cd-loc-flag" href="#cd-location" title="{% if (customer.geo_by or '')|lower == 'customer' %}Customer shared the service location{% else %}Service location is mapped{% endif %}">
+          <svg class="cd-loc-flag-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#16a34a" d="M5 3v18h2V13h6.2l.4 2H20V5h-5.2l-.4-2H5z"/>
+            <circle cx="17.2" cy="16.6" r="3.3" fill="#15803d"/>
+            <path fill="#fff" d="M17.2 14.4c-.9 0-1.6.7-1.6 1.6 0 1.2 1.6 2.8 1.6 2.8s1.6-1.6 1.6-2.8c0-.9-.7-1.6-1.6-1.6zm0 2.2a.6.6 0 1 1 0-1.2.6.6 0 0 1 0 1.2z"/>
+          </svg>
+          <span class="cd-loc-flag-text">Location</span>
+        </a>
+        {% else %}
+        <a class="cd-loc-flag cd-loc-flag-missing" href="#cd-location" title="Service location is not mapped">
+          <svg class="cd-loc-flag-ico" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#16a34a" d="M4.5 2.5v19h2.2V13.2h6.4l.45 2.1H20V4.6h-5.5l-.45-2.1H4.5z"/>
+            <circle cx="17.4" cy="16.8" r="4.1" fill="#b91c1c"/>
+            <path d="M15.7 15.1l3.4 3.4M19.1 15.1l-3.4 3.4" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+          <span class="cd-loc-flag-text">No location</span>
+        </a>
+        {% endif %}
+      </div>
       <div class="cd-chips-row">
         {% if customer.status == 'active' %}
           <span class="badge badge-ok" title="Local account in VK Platform is active">Active</span>
@@ -114,12 +148,12 @@
       <details class="cd-overflow">
         <summary aria-label="More actions">⋯</summary>
         <div class="cd-overflow-list">
-          {% if connections and can('portal_actions') %}
+          {% if connections and can_check and connections|selectattr('provider', 'in', enabled_providers)|list %}
           <form method="post" action="/customers/{{ customer.id }}/check-all">
             <button class="cd-overflow-btn" type="submit">Refresh status</button>
           </form>
           {% endif %}
-          {% if is_admin %}
+          {% if is_admin and feature_on('estimates') %}
           <a href="/customers/{{ customer.id }}/estimate">Prepare invoice / bill</a>
           {% endif %}
           {% if can('customers_edit') %}
@@ -241,7 +275,19 @@
 </div>
 
 {% if followups %}
-<div class="card card-tint-warn cd-followup{% if follow_renew %} cd-followup-renew{% endif %}">
+<details class="card card-tint-warn cd-followup{% if follow_renew %} cd-followup-renew{% endif %}" id="cd-followup" data-customer="{{ customer.id }}">
+  <summary class="cd-followup-summary">
+    <div class="cd-followup-summary-main">
+      <strong>
+        {% if follow_manual and follow_renew %}Payment follow-up
+        {% elif follow_manual %}Manual follow-up
+        {% else %}Renewed on portal — enter payment{% endif %}
+      </strong>
+      <span>₹{{ follow_due.paise|rupees }} · {{ followups|length }} item{{ "s" if followups|length != 1 else "" }}</span>
+    </div>
+    <span class="cd-followup-toggle" data-label-closed="Maximize" data-label-open="Minimize">Maximize</span>
+  </summary>
+  <div class="cd-followup-body">
   <div class="card-head">
     <h2>
       {% if follow_manual and follow_renew %}Payment follow-up
@@ -312,10 +358,11 @@
     </div>
     {% endfor %}
   </div>
-</div>
+  </div>
+</details>
 {% endif %}
 
-{% if otp_pending and can('portal_actions') %}
+{% if otp_pending and can_portal %}
 <div class="card card-tint-warn">
   <div class="card-head"><h2>Waiting for WhatsApp OTP</h2></div>
   <table>
@@ -345,6 +392,12 @@
 </div>
 {% endif %}
 
+{% if watch_job and can('portal_actions') %}
+<div class="flash flash-warn" id="later-watch" data-watch-job="{{ watch_job }}" data-watch-kind="{{ watch_kind }}">
+  <div>{% if watch_kind == 'bill' %}Downloading the Railtel bill. Stay on this page — Download PDF and Share bill appear when the file is ready.{% elif is_admin %}Renewal is running on the portal. The confirmation will wait in WhatsApp confirmation when it succeeds.{% else %}Renewal is running on the portal. Office WhatsApp will send the confirmation when it succeeds.{% endif %}</div>
+</div>
+{% endif %}
+
 {% if pending_jobs and can('portal_actions') %}
 <div class="card card-tint-warn">
   <div class="card-head"><h2>Waiting for your approval</h2></div>
@@ -365,10 +418,11 @@
         </td>
         <td style="width:1%; white-space:nowrap">
           <form class="inline-form" method="post" action="/jobs/{{ j.id }}/confirm">
-            <input type="hidden" name="next" value="/jobs/{{ j.id }}">
+            <input type="hidden" name="next" value="{% if j.collect_later or j.payment_id %}/customers/{{ customer.id }}?watch_job={{ j.id }}{% else %}/jobs/{{ j.id }}{% endif %}">
             <button class="btn btn-small btn-ok" type="submit">Confirm &amp; run</button>
           </form>
           <form class="inline-form" method="post" action="/jobs/{{ j.id }}/cancel">
+            <input type="hidden" name="next" value="/customers/{{ customer.id }}">
             <button class="btn btn-small btn-danger" type="submit">Cancel</button>
           </form>
         </td>
@@ -385,7 +439,7 @@
       <div class="cd-card-h">
         <h2>Live status</h2>
         <div class="spacer"></div>
-        {% if connections and can('portal_actions') %}
+        {% if connections and can_check and connections|selectattr('provider', 'in', enabled_providers)|list %}
         <form class="inline-form cd-refresh-form" method="post" action="/customers/{{ customer.id }}/check-all">
           <button class="cd-icon-btn" type="submit" title="Re-checks all provider connections for this customer">
             <span class="cd-spin" aria-hidden="true">↻</span>
@@ -405,7 +459,7 @@
           {% set verified = cn.last_status_at %}
           <div class="cd-status-row">
             <span class="cd-prov cd-prov-{{ cn.provider }}">
-              {% if cn.provider == 'hathway' %}HW{% elif cn.provider == 'railtel' %}RT{% elif cn.provider == 'iptv' %}ANT{% else %}OTT{% endif %}
+              {% if cn.provider == 'hathway' %}HW{% elif cn.provider == 'railtel' %}RT{% elif cn.provider == 'gtpl' %}GT{% elif cn.provider == 'iptv' %}ANT{% else %}OTT{% endif %}
             </span>
             <span class="mono">{{ cn.upstream_id }}</span>
             {% if cn.provider == 'railtel' %}
@@ -468,7 +522,7 @@
       {% endif %}
     </div>
 
-    <div class="cd-card cd-location">
+    <div class="cd-card cd-location" id="cd-location">
       <div class="cd-card-h">
         <h2>House location</h2>
         <div class="spacer"></div>
@@ -512,6 +566,16 @@
       {% if maps_nav and can('customers_edit') %}
       <form id="geo-clear" method="post" action="/customers/{{ customer.id }}/location/clear"></form>
       {% endif %}
+      {% if location_url %}
+      <div class="cd-loc-share">
+        <button type="button" class="cd-link" data-copy="{{ location_share_text }}">Copy WhatsApp message</button>
+        {% if location_wa %}
+        <a class="cd-link" href="{{ location_wa }}">WhatsApp to customer</a>
+        {% endif %}
+        <a class="cd-link" href="{{ location_url }}" target="_blank" rel="noopener">Open customer page</a>
+      </div>
+      <p class="subtle cd-loc-share-hint">One WhatsApp asks for the service location for better service, and a Google review to show the quality of our service. Kannada and English.</p>
+      {% endif %}
     </div>
   </aside>
 
@@ -540,7 +604,7 @@
           <article class="cd-conn" id="conn-{{ cn.id }}">
             <div class="cd-conn-top">
               <span class="cd-prov cd-prov-{{ cn.provider }}" title="{{ provider_labels.get(cn.provider, cn.provider) }}">
-                {% if cn.provider == 'hathway' %}HW{% elif cn.provider == 'railtel' %}RT{% elif cn.provider == 'iptv' %}ANT{% else %}OTT{% endif %}
+                {% if cn.provider == 'hathway' %}HW{% elif cn.provider == 'railtel' %}RT{% elif cn.provider == 'gtpl' %}GT{% elif cn.provider == 'iptv' %}ANT{% else %}OTT{% endif %}
               </span>
               <strong>{{ provider_labels.get(cn.provider, cn.provider) }}</strong>
               <span class="cd-conn-id mono" title="{{ cn.upstream_id }}">{{ cn.upstream_id }}</span>
@@ -571,9 +635,9 @@
                   {% if can('customers_edit') %}
                   <button type="button" data-open="edit-conn-{{ cn.id }}">Edit</button>
                   {% endif %}
-                  {% if can('portal_actions') and not id_issue %}
+                  {% if can_portal and not id_issue %}
                     {% for action in provider_actions.get(cn.provider, []) %}
-                      {% if action not in ['renew', 'download_bill', 'status'] %}
+                      {% if action not in ['renew', 'download_bill', 'status', 'change_package', 'package_list'] %}
                       <form method="post" action="/connections/{{ cn.id }}/action"
                             {% if action in destructive_actions %}
                             onsubmit="return confirm('{{ action_labels.get(action, action) }} for {{ cn.upstream_id }}?')"
@@ -628,6 +692,13 @@
                   {% else %}
                     {{ (cn.package_name or cn.upstream_plan_name or "—")|replace('-', '‑') }}
                   {% endif %}
+                  {% if cn.provider == 'gtpl' and (cn.portal_start_date or cn.expiry_date or cn.portal_effective_date) %}
+                  <div class="cd-gtpl-dates">
+                    {% if cn.portal_start_date %}<span>Start {{ cn.portal_start_date|nice_date }}</span>{% endif %}
+                    {% if cn.expiry_date %}<span>End {{ cn.expiry_date|nice_date }}</span>{% endif %}
+                    {% if cn.portal_effective_date %}<span>Effective {{ cn.portal_effective_date|nice_date }}</span>{% endif %}
+                  </div>
+                  {% endif %}
                 </dd>
               </div>
               <div>
@@ -654,7 +725,8 @@
               <button type="button" class="btn btn-primary cd-conn-btn" data-open="collect" data-conn="{{ cn.id }}"
                       title="Record a payment for {{ cn.upstream_id }}">{% if on_follow %}Mark collected{% else %}Collect{% endif %}</button>
               {% endif %}
-              {% if can('portal_actions') and not id_issue %}
+              {% if not id_issue %}
+              {% if can_portal %}
                 {% if 'renew' in provider_actions.get(cn.provider, []) %}
                 <form class="inline-form js-geo" method="post" action="/connections/{{ cn.id }}/action"
                       {% if on_follow %}onsubmit="return confirm('This connection already has an unpaid renewal of ₹{{ on_follow|rupees }}. Renew again on the portal?')"{% endif %}>
@@ -666,21 +738,37 @@
                 {% if not cn.free_reason %}
                 {{ later_menu(cn.id, "/customers/" ~ customer.id, btn_class="btn cd-conn-btn", label="Later") }}
                 {% endif %}
+                {% elif cn.provider == 'gtpl' %}
+                <button class="btn cd-conn-btn" type="button" disabled
+                        title="GTPL renew is not wired yet">Renew</button>
                 {% endif %}
                 {% if 'download_bill' in provider_actions.get(cn.provider, []) %}
                 <form class="inline-form" method="post" action="/connections/{{ cn.id }}/action">
                   <input type="hidden" name="action" value="download_bill">
                   <input type="hidden" name="next" value="/customers/{{ customer.id }}">
-                  <button class="btn cd-conn-btn" type="submit" title="Download latest bill from Railtel Sub Invoice">Bill</button>
+                  <button class="btn cd-conn-btn" type="submit" title="Fetch the latest bill from the Railtel portal">Bill</button>
                 </form>
+                {% set saved_bill = portal_bill_by_conn.get(cn.id) %}
+                {% if saved_bill %}
+                <a class="btn cd-conn-btn cd-bill-get" href="/railtel-invoices/{{ saved_bill.id }}/pdf" download="{{ saved_bill.file_name or 'railtel-bill.pdf' }}">Download PDF</a>
+                <button type="button" class="btn cd-conn-btn cd-bill-get" data-share-bill
+                        data-pdf="/railtel-invoices/{{ saved_bill.id }}/pdf"
+                        data-name="{{ saved_bill.file_name or 'railtel-bill.pdf' }}">Share bill</button>
                 {% endif %}
-                {% if 'status' in provider_actions.get(cn.provider, []) %}
+                {% endif %}
+                {% if cn.provider == 'gtpl' and 'change_package' in provider_actions.get(cn.provider, []) %}
+                <button type="button" class="btn cd-conn-btn" data-open="gtpl-change-package"
+                        data-conn="{{ cn.id }}"
+                        data-plan="{{ cn.upstream_plan_name or cn.package_name or '' }}">Change package</button>
+                {% endif %}
+              {% endif %}
+              {% if can_check and 'status' in provider_actions.get(cn.provider, []) %}
                 <form class="inline-form" method="post" action="/connections/{{ cn.id }}/action">
                   <input type="hidden" name="action" value="status">
                   <input type="hidden" name="next" value="/customers/{{ customer.id }}">
                   <button class="btn cd-conn-btn" type="submit">Check status</button>
                 </form>
-                {% endif %}
+              {% endif %}
               {% endif %}
             </div>
             {% if cn.provider == 'hathway' %}
@@ -899,46 +987,40 @@
         </div>
         {% endif %}
         {% if railtel_invoices and fixed_provider != 'hathway' %}
-        <h2 style="margin-top:20px">Railtel portal bills</h2>
-        <div class="table-wrap">
-        <table class="table-compact">
-          <thead>
-            <tr>
-              <th>Invoice</th>
-              <th>Receipt date</th>
-              <th class="num">Amount</th>
-              <th>Login</th>
-              <th>Downloaded</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
+        <h2 id="railtel-portal-bills" style="margin-top:20px">Railtel portal bills</h2>
+        <p class="subtle">Bill fetches the PDF from the Railtel portal onto this system. Download PDF saves it on this phone, then Share bill sends that file to the customer.</p>
+        <div class="cd-portal-bills">
           {% for inv in railtel_invoices %}
-            <tr>
-              <td class="mono"><strong>{{ inv.invoice_no or "—" }}</strong></td>
-              <td class="subtle">{{ inv.receipt_date|nice_date if inv.receipt_date else "—" }}</td>
-              <td class="num">{% if inv.gross_amount %}₹{{ inv.gross_amount }}{% else %}—{% endif %}</td>
-              <td class="mono subtle">{{ inv.upstream_id }}</td>
-              <td class="subtle"><time data-rel="{{ inv.created_at }}">{{ inv.created_at|nice_datetime }}</time></td>
-              <td style="white-space:nowrap">
-                <a class="btn btn-small" href="/railtel-invoices/{{ inv.id }}/pdf" target="_blank" rel="noopener">PDF</a>
-                {% if inv.whatsapp_sent_at %}
-                <span class="badge badge-ok" title="Sent {{ inv.whatsapp_sent_at|nice_datetime }}">WhatsApp sent</span>
-                {% elif can('customer_whatsapp') %}
-                <form class="inline-form" method="post" action="/railtel-invoices/{{ inv.id }}/whatsapp">
-                  <input type="hidden" name="next" value="/customers/{{ customer.id }}">
-                  <button class="btn btn-small btn-wa" type="submit"
-                          title="Attach PDF and send on WhatsApp{% if settings.railtel_invoice_whatsapp_test %} → {{ settings.railtel_invoice_whatsapp_test }}{% endif %}">
-                    Send WhatsApp
-                  </button>
-                </form>
-                {% if inv.whatsapp_error %}<div class="subtle" style="color:var(--bad)">{{ inv.whatsapp_error }}</div>{% endif %}
-                {% endif %}
-              </td>
-            </tr>
+          <article class="cd-portal-bill">
+            <div class="cd-portal-bill-top">
+              <strong class="mono">{{ inv.invoice_no or "Bill" }}</strong>
+              <span>{% if inv.gross_amount %}₹{{ inv.gross_amount }}{% else %}—{% endif %}</span>
+            </div>
+            <div class="subtle">
+              {{ inv.receipt_date|nice_date if inv.receipt_date else "No receipt date" }}
+              · {{ inv.upstream_id }}
+              · saved <time data-rel="{{ inv.created_at }}">{{ inv.created_at|nice_datetime }}</time>
+            </div>
+            <div class="cd-portal-bill-actions">
+              <a class="btn" href="/railtel-invoices/{{ inv.id }}/pdf" download="{{ inv.file_name or 'railtel-bill.pdf' }}">Download PDF</a>
+              <button type="button" class="btn" data-share-bill
+                      data-pdf="/railtel-invoices/{{ inv.id }}/pdf"
+                      data-name="{{ inv.file_name or 'railtel-bill.pdf' }}">Share bill</button>
+              {% if inv.whatsapp_sent_at %}
+              <span class="badge badge-ok" title="Sent {{ inv.whatsapp_sent_at|nice_datetime }}">Office WhatsApp sent</span>
+              {% elif can('customer_whatsapp') %}
+              <form class="inline-form" method="post" action="/railtel-invoices/{{ inv.id }}/whatsapp">
+                <input type="hidden" name="next" value="/customers/{{ customer.id }}?tab=statement">
+                <button class="btn btn-wa" type="submit"
+                        title="Send from the office WhatsApp{% if settings.railtel_invoice_whatsapp_test %} → {{ settings.railtel_invoice_whatsapp_test }}{% endif %}">
+                  Send from office
+                </button>
+              </form>
+              {% endif %}
+            </div>
+            {% if inv.whatsapp_error %}<div class="subtle" style="color:var(--bad)">{{ inv.whatsapp_error }}</div>{% endif %}
+          </article>
           {% endfor %}
-          </tbody>
-        </table>
         </div>
         {% endif %}
         {% else %}
@@ -1109,7 +1191,7 @@
         </p>
         {% if custom_plan.details %}<p class="subtle">{{ custom_plan.details }}</p>{% endif %}
         {% else %}
-        <p class="subtle">No household plan yet. Example: Railtel + IPTV, 6 months + 1 month free, ₹3600.</p>
+        <p class="subtle">No household plan yet. Example: {{ plan_example }}, 6 months + 1 month free, ₹3600.</p>
         {% endif %}
         {% if can('customers_edit') or can('payments') %}
         <form method="post" action="/customers/{{ customer.id }}/custom-plan">
@@ -1118,7 +1200,7 @@
               <label>Plan name</label>
               <input type="text" name="plan_name"
                      value="{{ custom_plan.name if custom_plan and custom_plan.name != 'Custom plan' else '' }}"
-                     placeholder="Railtel + IPTV bundle">
+                     placeholder="{{ plan_example }} bundle">
             </div>
             <div class="field">
               <label>Amount they pay (₹){% if custom_plan and custom_plan.discount_paise %} <i class="cd-tip" title="Before the ₹{{ custom_plan.discount_paise|rupees }} monthly discount set on the connection.">i</i>{% endif %}</label>
@@ -1152,12 +1234,65 @@
             <label>Details printed on the bill</label>
             <input type="text" name="details"
                    value="{{ custom_plan.details if custom_plan else '' }}"
-                   placeholder="Railtel broadband + ANT IPTV · 6 months + 1 month free">
+                   placeholder="{{ plan_example }} · 6 months + 1 month free">
           </div>
           <div class="cd-form-actions">
             <button class="btn" type="submit">Save customer plan</button>
           </div>
         </form>
+        {% endif %}
+        {% if hathway_billing and hathway_billing.has_hathway %}
+        <div class="cd-hw-billing" id="hathway-billing">
+          <h3>Hathway billing</h3>
+          <p class="subtle">Bills are raised on this schedule. STB renewal date, expiry and days left stay as they are on the Hathway box.</p>
+          {% if can('customers_edit') or can('payments') %}
+          <form method="post" action="/customers/{{ customer.id }}/hathway-billing" id="hathway-billing-form">
+            <div class="form-grid">
+              <div class="field">
+                <label>Billing type</label>
+                <select name="billing_type">
+                  <option value="postpaid" {% if hathway_billing.billing_type == 'postpaid' %}selected{% endif %}>Postpaid</option>
+                  <option value="prepaid" {% if hathway_billing.billing_type == 'prepaid' %}selected{% endif %}>Prepaid</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Bill frequency</label>
+                <select name="bill_frequency" id="hw-bill-frequency">
+                  <option value="end_of_month" {% if hathway_billing.frequency == 'end_of_month' %}selected{% endif %}>End of every month</option>
+                  <option value="days" {% if hathway_billing.frequency == 'days' %}selected{% endif %}>Specific days</option>
+                  <option value="month_date" {% if hathway_billing.frequency == 'month_date' %}selected{% endif %}>Particular date</option>
+                </select>
+              </div>
+              <div class="field hw-bill-days" {% if hathway_billing.frequency != 'days' %}hidden{% endif %}>
+                <label>Days</label>
+                <input type="number" name="bill_days" min="1" max="365" value="{{ hathway_billing.days }}">
+              </div>
+              <div class="field hw-bill-day" {% if hathway_billing.frequency != 'month_date' %}hidden{% endif %}>
+                <label>Date of month</label>
+                <input type="number" name="bill_day" min="1" max="31" value="{{ hathway_billing.month_day }}">
+              </div>
+            </div>
+            <p class="subtle" id="hw-bill-help">
+              {% if hathway_billing.billing_type == 'prepaid' %}
+                Prepaid bills are raised at the start of the period.
+              {% else %}
+                Postpaid bills are raised at the end of the period. January's bill is paid in February, before the STB renewal date.
+              {% endif %}
+            </p>
+            <div class="cd-form-actions">
+              <button class="btn" type="submit">Save Hathway billing</button>
+            </div>
+          </form>
+          {% else %}
+          <p>
+            {{ 'Prepaid' if hathway_billing.billing_type == 'prepaid' else 'Postpaid' }}
+            ·
+            {% if hathway_billing.frequency == 'days' %}every {{ hathway_billing.days }} days
+            {% elif hathway_billing.frequency == 'month_date' %}day {{ hathway_billing.month_day }} of the month
+            {% else %}end of every month{% endif %}
+          </p>
+          {% endif %}
+        </div>
         {% endif %}
       </section>
   </div>
@@ -1200,6 +1335,45 @@
 
 </div>
 
+{% if pending_approve_jobs and can_portal and not watch_job %}
+<div class="cd-overlay cd-overlay-center on" id="approve-renew">
+  <div class="cd-sheet" role="dialog" aria-labelledby="approve-renew-title" aria-modal="true">
+    <div class="cd-sheet-h">
+      <h2 id="approve-renew-title">Approve renewal</h2>
+      <div class="spacer"></div>
+      <button type="button" class="btn" data-close>Close</button>
+    </div>
+    <div class="cd-sheet-body">
+      {% if pending_approve_jobs | selectattr('payment_id') | list %}
+      <p>Payment is recorded. Approve the renewal first — {% if is_admin %}the payment and renewal message will wait in WhatsApp confirmation after the portal renew succeeds.{% else %}office WhatsApp will send the confirmation after the portal renew succeeds.{% endif %}</p>
+      {% else %}
+      <p>Renew now, customer pays later. Approve first — {% if is_admin %}the confirmation will wait in WhatsApp confirmation after the portal renew succeeds.{% else %}office WhatsApp will send the confirmation after the portal renew succeeds.{% endif %}</p>
+      {% endif %}
+      {% for j in pending_approve_jobs %}
+      <div class="cd-approve-job">
+        <div>
+          <strong>{{ action_labels.get(j.action, j.action) }}</strong>
+          {{ provider_labels.get(j.provider, j.provider) }}
+          <span class="mono">{{ j.upstream_id }}</span>
+          <div class="subtle">Job #{{ j.id }}{% if j.collect_later %} · collect later{% elif j.payment_id %} · payment recorded{% endif %}</div>
+        </div>
+        <div class="cd-approve-actions">
+          <form class="inline-form" method="post" action="/jobs/{{ j.id }}/confirm">
+            <input type="hidden" name="next" value="/customers/{{ customer.id }}?watch_job={{ j.id }}">
+            <button class="btn btn-ok" type="submit">Confirm &amp; run</button>
+          </form>
+          <form class="inline-form" method="post" action="/jobs/{{ j.id }}/cancel">
+            <input type="hidden" name="next" value="/customers/{{ customer.id }}">
+            <button class="btn btn-danger" type="submit">Cancel</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endif %}
+
 {% if can('payments') %}
 <div class="cd-overlay" id="collect">
   <div class="cd-sheet" role="dialog" aria-labelledby="collect-title">
@@ -1210,6 +1384,7 @@
     </div>
     <form class="js-geo" id="collect-form" method="post" action="/customers/{{ customer.id }}/collect">
       <div class="cd-sheet-body">
+        <input type="hidden" name="next" value="/customers/{{ customer.id }}">
         <input type="hidden" name="lat" value="">
         <input type="hidden" name="lng" value="">
         <input type="hidden" name="accuracy" value="">
@@ -1249,7 +1424,7 @@
               <span>{{ mode_labels.get(m, m) }}</span>
             </label>
             {% endfor %}
-            {% if can('portal_actions') and connections %}
+            {% if can_portal and connections|rejectattr('provider', 'equalto', 'gtpl')|list %}
             <label id="collect-later-opt">
               <input type="radio" name="mode" value="collect_later">
               <span>Later</span>
@@ -1257,7 +1432,7 @@
             {% endif %}
           </div>
         </div>
-        {% if can('portal_actions') and connections %}
+        {% if can_portal and connections %}
         <div class="field" id="collect-promise-row" style="display:none">
           <label for="collect-promise">Promised to pay on <span class="subtle">(optional)</span></label>
           <input type="date" id="collect-promise" name="promise_date" min="{{ today_iso() }}">
@@ -1298,7 +1473,7 @@
                    title="{% if connection_charges|length > 1 %}Multiple STBs: edit each connection's Collect amount instead.{% endif %}">
           </div>
         </details>
-        {% if can('portal_actions') %}
+        {% if can_portal %}
         {% set renewable = connections|rejectattr('status', 'equalto', 'terminated')|list %}
         {% if renewable|length > 1 %}
         <div class="field" id="collect-renew-row">
@@ -1315,9 +1490,11 @@
                   {% elif q.days == 0 %}Expires today
                   {% else %}Active until {{ q.expiry }}{% endif %}
                   · {% if q.in_plan %}in household plan ₹{{ custom_plan.amount_paise|rupees }}{% else %}₹{{ q.total|rupees }}{% endif %}
+                  {% if cn.provider == 'gtpl' %} · GTPL renew is not wired yet{% endif %}
                 </span>
               </label>
-              <input type="checkbox" id="renew-{{ cn.id }}" name="renew_ids" value="{{ cn.id }}">
+              <input type="checkbox" id="renew-{{ cn.id }}" name="renew_ids" value="{{ cn.id }}"
+                     {% if cn.provider == 'gtpl' %}disabled title="GTPL renew is not wired yet"{% endif %}>
             </div>
             {% endfor %}
           </div>
@@ -1328,43 +1505,30 @@
         </div>
         {% else %}
         <div class="cd-switch" id="collect-renew-row">
-          <label for="renew">Also renew on portal</label>
+          <label for="renew">Also renew on portal{% if renewable and renewable[0].provider == 'gtpl' %} <span class="subtle">GTPL renew is not wired yet</span>{% endif %}</label>
           <input type="checkbox" id="renew" name="renew" value="1"
-                 {% if ns.expiry_best is not none and ns.expiry_best < 0 %}checked{% endif %}>
+                 {% if renewable and renewable[0].provider == 'gtpl' %}disabled title="GTPL renew is not wired yet"
+                 {% elif ns.expiry_best is not none and ns.expiry_best < 0 %}checked{% endif %}>
         </div>
         {% endif %}
         {% endif %}
         {% if is_admin %}
         <div class="field" id="collect-wa-row">
           <label>WhatsApp confirmation</label>
-          <input type="hidden" name="whatsapp_shown" value="1">
           {% if customer.phone %}
-          <div class="cd-seg" role="radiogroup" aria-label="WhatsApp confirmation">
-            <label>
-              <input type="radio" name="whatsapp_via" value="phone" checked>
-              <span>This phone</span>
-            </label>
-            <label>
-              <input type="radio" name="whatsapp_via" value="office">
-              <span>Office WhatsApp</span>
-            </label>
-            <label>
-              <input type="radio" name="whatsapp_via" value="off">
-              <span>Don't send</span>
-            </label>
-          </div>
-          <p class="subtle" style="margin:6px 0 0">This phone opens WhatsApp after Collect. Office WhatsApp sends from the laptop.</p>
+          <p class="subtle" style="margin:0">The confirmation waits in WhatsApp confirmation for you to send. Collect only uses the collected message. If this payment also renews, one message waits there after the portal renew succeeds, with the amount collected and the renewal.</p>
           {% else %}
-          <input type="hidden" name="whatsapp_via" value="off">
           <p class="subtle" style="margin:0">Add a phone number to send a confirmation.</p>
           {% endif %}
         </div>
-        {% elif can('customer_whatsapp') %}
-        <div class="cd-switch" id="collect-wa-row">
-          <label for="collect-whatsapp">WhatsApp confirmation{% if not customer.phone %} — add a phone first{% elif wa_auto_send %} (sent automatically){% endif %}</label>
-          <input type="hidden" name="whatsapp_shown" value="1">
-          <input type="checkbox" id="collect-whatsapp" name="whatsapp" value="1"
-                 {% if customer.phone %}checked{% else %}disabled{% endif %}>
+        {% else %}
+        <div class="field" id="collect-wa-row">
+          <label>WhatsApp confirmation</label>
+          {% if customer.phone %}
+          <p class="subtle" style="margin:0">Office WhatsApp sends this confirmation automatically. It cannot be turned off.</p>
+          {% else %}
+          <p class="subtle" style="margin:0">Add a phone number to send a confirmation.</p>
+          {% endif %}
         </div>
         {% endif %}
       </div>
@@ -1401,6 +1565,47 @@
     align-items: center; flex-wrap: wrap; }
   .cd-renew-warn[hidden] { display: none; }
 </style>
+{% endif %}
+
+{% if can_portal %}
+<div class="cd-overlay" id="gtpl-change-package">
+  <div class="cd-sheet" role="dialog" aria-labelledby="gtpl-pack-title">
+    <div class="cd-sheet-h">
+      <h2 id="gtpl-pack-title">Change GTPL package</h2>
+      <div class="spacer"></div>
+      <button type="button" class="btn" data-close>Close</button>
+    </div>
+    <div class="cd-sheet-body">
+      <p class="subtle">Current package: <strong id="gtpl-pack-current">—</strong></p>
+      {% if gtpl_packages.packages %}
+      <p class="subtle">Package list read {{ gtpl_packages.read_at|nice_datetime }}. It is refreshed about once a month.</p>
+      <form method="post" id="gtpl-pack-form" action="">
+        <input type="hidden" name="next" value="/customers/{{ customer.id }}">
+        <div class="cd-gtpl-packs">
+          {% for pack in gtpl_packages.packages %}
+          <label class="cd-gtpl-pack">
+            <input type="radio" name="package_code" value="{{ pack.code }}" data-name="{{ pack.name }}" required>
+            <span>{{ pack.name }}</span>
+            <span class="cd-gtpl-pack-now" hidden>Current</span>
+          </label>
+          {% endfor %}
+        </div>
+        <div class="cd-form-actions">
+          <button class="btn" type="button" data-close>Cancel</button>
+          <button class="btn btn-primary" type="submit" id="gtpl-pack-submit" disabled>Change package</button>
+        </div>
+      </form>
+      {% else %}
+      <p>The GTPL package list has not been read yet.</p>
+      {% endif %}
+      <form method="post" id="gtpl-pack-refresh" action="">
+        <input type="hidden" name="action" value="package_list">
+        <input type="hidden" name="next" value="/customers/{{ customer.id }}">
+        <button class="btn" type="submit">Read package list</button>
+      </form>
+    </div>
+  </div>
+</div>
 {% endif %}
 
 {% if can('change_due') %}
@@ -1743,5 +1948,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/customer_detail.js?v=20"></script>
+<script src="/static/customer_detail.js?v=30"></script>
 {% endblock %}

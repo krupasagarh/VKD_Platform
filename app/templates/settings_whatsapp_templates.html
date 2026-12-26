@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "settings" %}
-{% block title %}WhatsApp templates · VK Platform{% endblock %}
+{% block title %}WhatsApp templates · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <style>
@@ -126,12 +126,18 @@
   const SAMPLE = {{ sample_values|tojson }};
   const PH = /\{([a-z_]+)\}/g;
 
-  function render(text, allowed) {
+  function sampleFor(key) {
+    const sample = Object.assign({}, SAMPLE);
+    if (key === "renewed_hathway") sample.connection_id = "STB: N70150032970";
+    return sample;
+  }
+
+  function render(text, allowed, sample) {
     const out = [];
     for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
       const used = [...line.matchAll(PH)].map(m => m[1]).filter(p => allowed.includes(p));
-      if (used.some(p => !(SAMPLE[p] || "").trim())) continue;
-      out.push(line.replace(PH, (m, p) => allowed.includes(p) ? (SAMPLE[p] || "") : m));
+      if (used.some(p => !(sample[p] || "").trim())) continue;
+      out.push(line.replace(PH, (m, p) => allowed.includes(p) ? (sample[p] || "") : m));
     }
     const cleaned = [];
     for (const line of out) {
@@ -146,7 +152,8 @@
     const card = ta.closest(".wat-card");
     const allowed = [...card.querySelectorAll(".wat-chip")].map(c => c.dataset.insert.slice(1, -1));
     const bubble = card.querySelector("[data-preview]");
-    const update = () => { bubble.textContent = render(ta.value, allowed); };
+    const sample = sampleFor(ta.dataset.key);
+    const update = () => { bubble.textContent = render(ta.value, allowed, sample); };
     ta.addEventListener("input", () => { update(); dirty.hidden = false; });
     card.querySelectorAll(".wat-chip").forEach((chip) => {
       chip.addEventListener("click", () => {

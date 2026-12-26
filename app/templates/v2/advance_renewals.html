@@ -1,6 +1,6 @@
 {% extends "v2/base.html" %}
 {% set active = "advance" %}
-{% block title %}Advance renewals · VK Digital{% endblock %}
+{% block title %}Advance renewals · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -12,7 +12,7 @@
         Hathway · paid early · auto renew after expiry
       </div>
     </div>
-    {% if can('portal_actions') %}
+    {% if can_portal %}
     <a class="v2-pill-btn v2-pill-gold" href="/v2/advance-renewals?period={{ period }}&run=1">Run now</a>
     {% endif %}
   </div>

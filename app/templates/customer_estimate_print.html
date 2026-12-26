@@ -114,6 +114,27 @@
     }
     .items td.amt, .items th.amt { text-align: right; white-space: nowrap; width: 24%; }
     .items td.desc { color: #3b4454; }
+    .items input.line-edit {
+      width: 100%;
+      border: 1px dashed #c9d1de;
+      border-radius: 6px;
+      padding: 4px 6px;
+      font: inherit;
+      color: inherit;
+      background: #fffdf6;
+    }
+    .items .line-print { display: none; }
+    .items td.desc .desc-meta {
+      display: block;
+      margin-top: 4px;
+      font-family: Calibri, "Segoe UI", Arial, sans-serif;
+      font-size: 11.5px;
+      font-style: italic;
+      font-weight: 500;
+      letter-spacing: .01em;
+      color: #3d5a80;
+      line-height: 1.35;
+    }
     .items tbody tr:first-child td { padding-top: 14px; }
     .items .total td {
       border-bottom: 0; border-top: 2px solid #172033;
@@ -198,6 +219,8 @@
     @media print {
       body { background: #fff; }
       .toolbar { display: none !important; }
+      .items input.line-edit { display: none !important; }
+      .items .line-print { display: inline; }
       .sheet { margin: 0; box-shadow: none; border-radius: 0; max-width: none; min-height: calc(297mm - 26mm); }
       .inner { padding: 4mm 2mm 12mm; }
       .letterhead { flex-wrap: nowrap; min-height: 118px; }
@@ -218,8 +241,8 @@
 <body>
 <div class="toolbar no-print">
   {% if estimate.customer_id %}
-  <a class="primary" href="/customers/{{ estimate.customer_id }}/estimate/pdf?kind={{ estimate.doc_kind }}&amp;bank={{ 1 if estimate.include_bank else 0 }}&amp;date={{ estimate.date_mode or 'today' }}&amp;scope={{ estimate.bill_scope or 'month' }}{% if estimate.extra_query %}&amp;{{ estimate.extra_query|safe }}{% endif %}">Save PDF</a>
-  <a href="/customers/{{ estimate.customer_id }}/estimate">Change options</a>
+  <a class="primary" id="est-save-pdf" href="/customers/{{ estimate.customer_id }}/estimate/pdf?kind={{ estimate.doc_kind }}&amp;bank={{ 1 if estimate.include_bank else 0 }}&amp;date={{ estimate.date_mode or 'today' }}&amp;scope={{ estimate.bill_scope or 'month' }}&amp;ptype={{ estimate.plan_kind or 'monthly' }}&amp;pfrom={{ estimate.period_from_iso or '' }}&amp;pto={{ estimate.period_to_iso or '' }}{% if estimate.connection_id %}&amp;pconn={{ estimate.connection_id }}{% endif %}{% if estimate.extra_query %}&amp;{{ estimate.extra_query|safe }}{% endif %}">Save PDF</a>
+  <a id="est-change-options" href="{{ estimate.prepare_href }}">Change options</a>
   <a href="/customers/{{ estimate.customer_id }}">Customer</a>
   {% elif estimate.lead_id %}
   <a class="primary" href="/estimates/{{ estimate.lead_id }}/v/{{ estimate.version }}/pdf">Save PDF</a>
@@ -235,13 +258,13 @@
   <div class="accent"></div>
   <div class="inner">
     <div class="letterhead">
-      <img class="vk" src="/static/brand/vk-digital.png" alt="VK Digital">
+      <img class="vk" src="{{ brand_print_logo_url() }}" alt="{{ brand_name() }}">
       <div class="office">
         <div class="firm">{{ estimate.office_name }}</div>
-        <div>{{ estimate.office_near }}</div>
-        <div>{{ estimate.office_street }} (<span class="ph">Ph-{{ estimate.office_phone }}</span>)</div>
-        <div>Email: {{ estimate.office_email }}</div>
-        <div>Website: {{ estimate.office_web }}</div>
+        {% if estimate.office_near %}<div>{{ estimate.office_near }}</div>{% endif %}
+        {% if estimate.office_street or estimate.office_phone %}<div>{{ estimate.office_street }}{% if estimate.office_phone %} (<span class="ph">Ph-{{ estimate.office_phone }}</span>){% endif %}</div>{% endif %}
+        {% if estimate.office_email %}<div>Email: {{ estimate.office_email }}</div>{% endif %}
+        {% if estimate.office_web %}<div>Website: {{ estimate.office_web }}</div>{% endif %}
         <div class="service">Connection / Service: {{ estimate.service_label }}</div>
       </div>
       <div class="prov">
@@ -250,6 +273,9 @@
         {% endif %}
         {% if 'hathway' in estimate.providers %}
         <img src="/static/brand/hathway.png" alt="Hathway">
+        {% endif %}
+        {% if 'gtpl' in estimate.providers %}
+        <img src="/static/brand/gtpl.png" alt="GTPL">
         {% endif %}
       </div>
     </div>
@@ -284,8 +310,24 @@
       <tbody>
         {% for line in estimate.lines %}
         <tr>
-          <td>{{ line.particulars }}</td>
-          <td class="desc">{{ line.description }}</td>
+          <td>
+            {% if estimate.customer_id %}
+            <span class="line-print">{{ line.particulars }}</span>
+            <input class="line-edit" name="lpart" value="{{ line.particulars }}" aria-label="Particulars">
+            {% else %}
+            {{ line.particulars }}
+            {% endif %}
+          </td>
+          <td class="desc">
+            {% if estimate.customer_id %}
+            <span class="line-print">{{ line.description }}</span>
+            <input class="line-edit" name="ldesc" value="{{ line.description }}" aria-label="Description">
+            {% else %}
+            {{ line.description }}
+            {% endif %}
+            {% if line.connection_label %}<span class="desc-meta">{{ line.connection_label }}</span>{% endif %}
+            {% if line.period_label %}<span class="desc-meta">{{ line.period_label }}</span>{% endif %}
+          </td>
           <td class="amt">{{ line.amount }}</td>
         </tr>
         {% else %}
@@ -305,7 +347,7 @@
 
     <div class="foot">
       <div class="words">Words: <strong>{{ estimate.amount_words }}</strong></div>
-      <div class="thanks">Thank you<span>VK Digital · Tiptur</span></div>
+      <div class="thanks">Thank you<span>{{ brand_name() }}{% if brand_place() %} · {{ brand_place() }}{% endif %}</span></div>
     </div>
 
     <div class="pay-row">
@@ -319,16 +361,16 @@
         </ol>
       </div>
       {% endif %}
-      {% if estimate.include_bank %}
+      {% if estimate.include_bank and estimate.bank_account %}
       <div class="bank">
         <div class="ttl">Payment account details</div>
         Name: {{ estimate.bank_name }}<br>
         Account#: {{ estimate.bank_account }}<br>
-        IFSC Code: {{ estimate.bank_ifsc }}
+        {% if estimate.bank_ifsc %}IFSC Code: {{ estimate.bank_ifsc }}{% endif %}
       </div>
-      {% else %}
+      {% elif estimate.upi_id %}
       <div class="upi">
-        <img src="{{ estimate.upi_qr_src }}" alt="UPI QR {{ estimate.upi_id }}">
+        {% if estimate.upi_qr_src %}<img src="{{ estimate.upi_qr_src }}" alt="UPI QR {{ estimate.upi_id }}">{% endif %}
         <div class="cap">UPI ID: {{ estimate.upi_id }}<br>UPI Name: {{ estimate.upi_name }}</div>
       </div>
       {% endif %}
@@ -337,5 +379,43 @@
     <div class="generated">This is a computer-generated invoice and does not require any signature</div>
   </div>
 </div>
+{% if estimate.customer_id %}
+<script>
+(function () {
+  function withLineText(href) {
+    var url = new URL(href, location.origin);
+    url.searchParams.delete("lpart");
+    url.searchParams.delete("ldesc");
+    document.querySelectorAll('input[name="lpart"]').forEach(function (el) {
+      url.searchParams.append("lpart", el.value || "");
+    });
+    document.querySelectorAll('input[name="ldesc"]').forEach(function (el) {
+      url.searchParams.append("ldesc", el.value || "");
+    });
+    return url.pathname + url.search;
+  }
+  document.querySelectorAll("input.line-edit").forEach(function (el) {
+    el.addEventListener("input", function () {
+      var span = el.parentNode && el.parentNode.querySelector(".line-print");
+      if (span) span.textContent = el.value || "";
+    });
+  });
+  var save = document.getElementById("est-save-pdf");
+  var change = document.getElementById("est-change-options");
+  if (save) {
+    save.addEventListener("click", function (e) {
+      e.preventDefault();
+      location.href = withLineText(save.getAttribute("href"));
+    });
+  }
+  if (change) {
+    change.addEventListener("click", function (e) {
+      e.preventDefault();
+      location.href = withLineText(change.getAttribute("href"));
+    });
+  }
+})();
+</script>
+{% endif %}
 </body>
 </html>

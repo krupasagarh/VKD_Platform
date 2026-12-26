@@ -1,15 +1,30 @@
 <div class="settings-tabs">
   <div class="tabs">
+    {% if is_admin %}
+    <a href="/settings/providers" class="{% if settings_tab == 'providers' %}on{% endif %}">Providers</a>
+    {% endif %}
+    {% if is_admin and is_operator_instance is defined and is_operator_instance() %}
+    <a href="/settings/features" class="{% if settings_tab == 'features' %}on{% endif %}">Features</a>
+    {% endif %}
+    {% if is_admin and can_create_operators is defined and can_create_operators() %}
+    <a href="/settings/operators" class="{% if settings_tab == 'operators' %}on{% endif %}">New operator</a>
+    {% endif %}
     {% if can('agents') %}
     <a href="/settings/agents" class="{% if settings_tab == 'agents' %}on{% endif %}">Agents</a>
+    {% if feature_on('customer_pay') %}
     <a href="/settings/upi" class="{% if settings_tab == 'upi' %}on{% endif %}">Customer pay</a>
+    {% endif %}
+    {% if feature_on('whatsapp') %}
     <a href="/settings/whatsapp-templates" class="{% if settings_tab == 'wa_templates' %}on{% endif %}">WhatsApp templates</a>
+    {% endif %}
+    {% if provider_on is defined and provider_on('hathway') and feature_on('hathway_expiry') %}
     <a href="/settings/hathway-expiry" class="{% if settings_tab == 'hathway_expiry' %}on{% endif %}">Hathway expiry</a>
     {% endif %}
-    {% if current_agent and current_agent.role == 'admin' %}
+    {% endif %}
+    {% if current_agent and current_agent.role == 'admin' and feature_on('whatsapp') %}
     <a href="/settings/whatsapp-screen" class="{% if settings_tab == 'wa_screen' %}on{% endif %}">WhatsApp screen</a>
     {% endif %}
-    {% if can('bix_sync') %}
+    {% if can('bix_sync') and feature_on('bix') and not (is_operator_instance is defined and is_operator_instance()) %}
     <a href="/settings/bix" class="{% if settings_tab == 'bix' %}on{% endif %}">Bix update</a>
     <a href="/settings/bix-history" class="{% if settings_tab == 'bix_history' %}on{% endif %}">Bix history</a>
     {% endif %}

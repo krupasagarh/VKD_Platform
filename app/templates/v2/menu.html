@@ -1,7 +1,7 @@
 {% extends "v2/base.html" %}
 {% from "_brand.html" import vk_wordmark %}
 {% set active = "menu" %}
-{% block title %}More · VK Digital{% endblock %}
+{% block title %}More · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -18,8 +18,8 @@
 
 {% block content %}
 {% set show_expiry = can('customers_view') or can('payments') or can('portal_actions') %}
-{% set show_hathway = show_expiry and (not fixed_provider or fixed_provider == 'hathway') %}
-{% set show_railtel_online = can('providers') and fixed_provider != 'hathway' %}
+{% set show_hathway = show_expiry and provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
+{% set show_railtel_online = can('providers') and provider_on('railtel') and fixed_provider != 'hathway' %}
 {% set show_offline = (request.state.agent or {}).get('role') == 'admin' %}
 {% set show_collections = can('payments') or can('bills') or can('customers_view') or can('complaints') or can('agents') %}
 {% set show_renewals = show_expiry or can('payments') or show_hathway %}
@@ -33,25 +33,31 @@
       <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-menu-group-body">
+      {% if provider_on('railtel') and feature_on('railtel_check') %}
       <a class="v2-menu-item" href="/v2/railtel-check">
         <span>Railtel status check</span>
         <span class="sub">Phone or Railtel ID · online now?</span>
       </a>
+      {% endif %}
+      {% if provider_on('railtel') and feature_on('line_help') %}
       <a class="v2-menu-item" href="/help/railtel_check">
         <span>Railtel line helper</span>
         <span class="sub">Red light? Reboot? Auto ticket</span>
       </a>
+      {% endif %}
+      {% if provider_on('hathway') and feature_on('line_help') %}
       <a class="v2-menu-item" href="/help/cable_tv_check">
         <span>Hathway STB helper</span>
         <span class="sub">Screen, LED, HDMI · Auto ticket</span>
       </a>
-      {% if show_offline %}
+      {% endif %}
+      {% if show_offline and provider_on('railtel') and feature_on('offline_ai') %}
       <a class="v2-menu-item" href="/offline">
         <span>Offline AI analyzer</span>
-        <span class="sub">Who is offline &amp; why</span>
+        <span class="sub">Who is offline and why</span>
       </a>
       {% endif %}
-      {% if show_railtel_online %}
+      {% if show_railtel_online and feature_on('railtel_online') %}
       <a class="v2-menu-item" href="/v2/railtel-online">
         <span>Railtel online (live)</span>
         <span class="sub">dash.php · name + duration</span>
@@ -68,21 +74,25 @@
       <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-menu-group-body">
-      {% if can('payments') or can('customers_view') %}
+      {% if feature_on('cash_collection') and (can('payments') or can('customers_view')) %}
       <a class="v2-menu-item" href="/v2/collect-cash">
         <span>Collect cash</span>
         <span class="sub">Search name or phone · Railtel too · no list</span>
       </a>
       {% endif %}
       {% if can('payments') %}
+      {% if feature_on('customer_pay') %}
       <a class="v2-menu-item" href="/v2/pay-qr">
         <span>Customer pay QR{% if nav.pay_portal_open %} ({{ nav.pay_portal_open }}){% endif %}</span>
         <span class="sub">Shop sticker · pending UPI</span>
       </a>
+      {% endif %}
+      {% if feature_on('unpaid_renewals') %}
       <a class="v2-menu-item" href="/v2/unpaid-renewals">
         <span>Unpaid renewals{% if nav.unpaid_renewals %} ({{ nav.unpaid_renewals }}){% endif %}</span>
         <span class="sub">Renewed this month, not paid</span>
       </a>
+      {% endif %}
       <a class="v2-menu-item" href="/payments/follow-up">
         <span>Payment follow-up{% if nav.followups %} ({{ nav.followups }}){% endif %}</span>
         <span class="sub">Classic view</span>
@@ -92,7 +102,7 @@
         <span class="sub">Today's collections</span>
       </a>
       {% endif %}
-      {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
+      {% if feature_on('settlements') and (can('payments') or can('complaints') or can('agents') or can('customers_view')) %}
       <a class="v2-menu-item" href="/settlements">
         <span>Settlements</span>
         <span class="sub">Cash / UPI handover &amp; expenses</span>
@@ -116,7 +126,7 @@
       <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-menu-group-body">
-      {% if show_expiry %}
+      {% if show_expiry and feature_on('expiry') %}
       <a class="v2-menu-item" href="/v2/expiring-today">
         <span>Expiring today</span>
         <span class="sub">{% if fixed_provider %}{{ provider_labels.get(fixed_provider, fixed_provider)|capitalize }} · tonight{% else %}All providers · tonight{% endif %}</span>
@@ -127,7 +137,7 @@
       </a>
       <a class="v2-menu-item" href="/v2/expiring-today?when=all{% if fixed_provider %}&provider={{ fixed_provider }}{% endif %}">
         <span>Expired</span>
-        <span class="sub">All expired, not renewed · Hathway · Railtel · ANT · SmartPlay</span>
+        <span class="sub">All expired, not renewed{% set names = [] %}{% if provider_on('hathway') %}{% set _ = names.append('Hathway') %}{% endif %}{% if provider_on('railtel') %}{% set _ = names.append('Railtel') %}{% endif %}{% if provider_on('gtpl') %}{% set _ = names.append('GTPL') %}{% endif %}{% if provider_on('iptv') %}{% set _ = names.append('ANT') %}{% endif %}{% if provider_on('ott') %}{% set _ = names.append('SmartPlay') %}{% endif %}{% if names %} · {{ names|join(' · ') }}{% endif %}</span>
       </a>
       {% if not fixed_provider or fixed_provider == 'railtel' %}
       <a class="v2-menu-item" href="/v2/expiring-today?when=term_month&provider=railtel">
@@ -136,17 +146,25 @@
       </a>
       {% endif %}
       {% endif %}
-      {% if can('payments') %}
+      {% if can('payments') and feature_on('advance') and provider_on('hathway') %}
       <a class="v2-menu-item" href="/v2/advance-renewals">
         <span>Advance renewals</span>
         <span class="sub">Hathway · paid early · auto after expiry</span>
       </a>
+      {% endif %}
+      {% if can('payments') and feature_on('advance') %}
       <a class="v2-menu-item" href="/v2/advance-paid">
         <span>Advance paid</span>
         <span class="sub">Expired with credit on account</span>
       </a>
       {% endif %}
-      {% if show_hathway %}
+      {% if feature_on('free_renewals') %}
+      <a class="v2-menu-item" href="/v2/free-renewals">
+        <span>Free renewals</span>
+        <span class="sub">Renewals done without a charge</span>
+      </a>
+      {% endif %}
+      {% if show_hathway and feature_on('hathway_expiry') %}
       <a class="v2-menu-item" href="/stbs/expiry-report">
         <span>Hathway expiry report</span>
         <span class="sub">PlanExpiry sheet · count by day</span>
@@ -164,21 +182,25 @@
       <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-menu-group-body">
-      {% if is_admin %}
+      {% if is_admin and feature_on('expiry_reminders') %}
       <a class="v2-menu-item" href="/v2/expiry-reminders">
         <span>Expiry reminders{% if nav.expiry_reminders %} ({{ nav.expiry_reminders }}){% endif %}</span>
         <span class="sub">Tonight, 1 day, 2 days · send one by one</span>
       </a>
+      {% endif %}
+      {% if is_admin and feature_on('wa_confirm') %}
       <a class="v2-menu-item" href="/v2/wa-confirmations">
         <span>WhatsApp confirmation{% if nav.wa_confirms %} ({{ nav.wa_confirms }}){% endif %}</span>
-        <span class="sub">Renewals done · send from phone or laptop</span>
+        <span class="sub">Collect and renew · send when you are ready</span>
       </a>
+      {% endif %}
+      {% if is_admin and feature_on('estimates') %}
       <a class="v2-menu-item" href="/estimates">
         <span>New customer estimate</span>
         <span class="sub">Quote, follow up and revise for people not yet in the list</span>
       </a>
       {% endif %}
-      {% if can('complaints') %}
+      {% if can('complaints') and feature_on('complaints') %}
       <a class="v2-menu-item" href="/complaints">
         <span>Complaints</span>
         <span class="sub">{% if nav.complaints_open %}{{ nav.complaints_open }} open{% else %}All clear{% endif %}</span>
@@ -196,29 +218,37 @@
       <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-menu-group-body">
-      {% if is_admin %}
+      {% if is_admin and feature_on('field') %}
       <a class="v2-menu-item" href="/field">
         <span>Field</span>
         <span class="sub">Today's map &amp; collections</span>
       </a>
+      {% endif %}
+      {% if is_admin and feature_on('todo') %}
       <a class="v2-menu-item" href="/v2/todo">
         <span>ToDo</span>
         <span class="sub">Tasks, ETA, priority · admin only</span>
       </a>
       {% endif %}
-      {% if can('complaints') and fixed_provider != 'railtel' %}
+      {% if feature_on('cable_lines') %}
+      <a class="v2-menu-item" href="/lines">
+        <span>Cable lines</span>
+        <span class="sub">Line map and points</span>
+      </a>
+      {% endif %}
+      {% if feature_on('hathway_network') and provider_on('hathway') and fixed_provider != 'railtel' %}
       <a class="v2-menu-item" href="/hathway-network">
         <span>Hathway network</span>
         <span class="sub">Nodes, taps &amp; customers</span>
       </a>
       {% endif %}
-      {% if can('portal_actions') %}
+      {% if can_portal or can_check %}
       <a class="v2-menu-item" href="/jobs">
         <span>Provider jobs</span>
         <span class="sub">{% if nav.jobs_otp %}OTP needed{% elif nav.jobs_running %}Portal busy{% else %}Queue{% endif %}</span>
       </a>
       {% endif %}
-      {% if can('inventory') %}
+      {% if can('inventory') and feature_on('inventory') %}
       <a class="v2-menu-item" href="/inventory">
         <span>Inventory</span>
         <span class="sub">On hand · log used items</span>
@@ -235,25 +265,67 @@
       <span class="v2-menu-fold-toggle" aria-hidden="true">▾</span>
     </summary>
     <div class="v2-menu-group-body">
-      {% if can('packages') %}
+      {% if feature_on('customers') %}
+      <a class="v2-menu-item" href="/v2/customers">
+        <span>Customers</span>
+        <span class="sub">Search, dues, and customer pages</span>
+      </a>
+      {% endif %}
+      {% if feature_on('hathway_stbs') and provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
+      <a class="v2-menu-item" href="/stbs">
+        <span>Hathway STBs</span>
+        <span class="sub">STB list, mapping, and unmapped boxes</span>
+      </a>
+      {% endif %}
+      {% if feature_on('stb_lookup') and provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
+      <a class="v2-menu-item" href="/stbs/lookup">
+        <span>STB lookup</span>
+        <span class="sub">Find a Hathway box by STB number</span>
+      </a>
+      {% endif %}
+      {% if feature_on('iptv') and provider_on('iptv') and not fixed_provider %}
+      <a class="v2-menu-item" href="/iptv">
+        <span>ANT IPTV</span>
+        <span class="sub">Subscriber list, status, and subscribe</span>
+      </a>
+      {% endif %}
+      {% if feature_on('ott') and provider_on('ott') and not fixed_provider %}
+      <a class="v2-menu-item" href="/ott">
+        <span>SmartPlay OTT</span>
+        <span class="sub">Subscriber list, sync, and subscribe</span>
+      </a>
+      {% endif %}
+      {% if can('packages') and feature_on('plans') %}
       <a class="v2-menu-item" href="/packages">
         <span>Plans</span>
         <span class="sub">Packages catalog</span>
       </a>
       {% endif %}
-      {% if can('providers') and fixed_provider != 'hathway' %}
+      {% if can('providers') and feature_on('providers') and fixed_provider != 'hathway' %}
       <a class="v2-menu-item" href="/providers">
         <span>Providers</span>
         <span class="sub">Wallet &amp; sync</span>
       </a>
       {% endif %}
-      {% if is_admin %}
+      {% if is_admin and feature_on('finance') %}
       <a class="v2-menu-item" href="/fin_analysis">
         <span>Fin-A</span>
-        <span class="sub">This month · Railtel · Hathway</span>
+        <span class="sub">This month{% if provider_on('railtel') %} · Railtel{% endif %}{% if provider_on('hathway') %} · Hathway{% endif %}</span>
       </a>
       {% endif %}
-      {% if can('providers') and (not fixed_provider or fixed_provider == 'railtel') %}
+      {% if is_admin %}
+      <a class="v2-menu-item" href="/settings/providers">
+        <span>Choose providers</span>
+        <span class="sub">Providers chosen for this network</span>
+      </a>
+      {% if is_operator_instance is defined and is_operator_instance() %}
+      <a class="v2-menu-item" href="/settings/features">
+        <span>Features</span>
+        <span class="sub">Turn platform features on or off</span>
+      </a>
+      {% endif %}
+      {% endif %}
+      {% if can('providers') and provider_on('railtel') and (not fixed_provider or fixed_provider == 'railtel') and not (is_operator_instance is defined and is_operator_instance()) %}
       <form class="v2-menu-toggle" method="post" action="/settings/railtel-portal-override">
         <input type="hidden" name="next" value="/v2/menu">
         <label class="v2-menu-toggle-row">
@@ -267,7 +339,13 @@
         </label>
       </form>
       {% endif %}
-      {% if can('activity') %}
+      {% if can('activity') and feature_on('reports') %}
+      <a class="v2-menu-item" href="/reports">
+        <span>Reports</span>
+        <span class="sub">Collection, expiry, and provider reports</span>
+      </a>
+      {% endif %}
+      {% if can('activity') and feature_on('activity') %}
       <a class="v2-menu-item" href="/activity">
         <span>Activity log</span>
         <span class="sub">What changed</span>
@@ -276,7 +354,7 @@
       {% if can('agents') or can('bix_sync') %}
       <a class="v2-menu-item" href="/settings">
         <span>Settings</span>
-        <span class="sub">Agents, UPI, Bix &amp; Hathway expiry</span>
+        <span class="sub">Agents, UPI{% if provider_on('hathway') %}, Bix &amp; Hathway expiry{% endif %}</span>
       </a>
       {% endif %}
       <a class="v2-menu-item" href="/v2/classic">

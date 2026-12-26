@@ -1,7 +1,7 @@
 {% extends "v2/base.html" %}
 {% from "_wa_icon.html" import wa_icon %}
 {% set active = "todo" %}
-{% block title %}ToDo · VK Digital{% endblock %}
+{% block title %}ToDo · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -47,9 +47,14 @@
     <ol class="todo-list" data-group-id="{{ g.id }}">
       {% for item in board.by_group.get(g.id) or [] %}
       <li class="todo-item todo-pri-{{ item.priority }}" id="todo-{{ item.id }}" data-todo-id="{{ item.id }}" draggable="true">
-        <button type="button" class="todo-open" aria-expanded="false">
-          <span class="todo-title">{{ item.title }}</span>
-        </button>
+        <div class="todo-row">
+          <button type="button" class="todo-open" aria-expanded="false">
+            <span class="todo-title">{{ item.title }}</span>
+          </button>
+          <form method="post" action="/v2/todo/{{ item.id }}/done" class="todo-done-form">
+            <button type="submit" class="v2-action v2-action-collect todo-row-done">Done</button>
+          </form>
+        </div>
         <div class="todo-detail" hidden>
           <div class="todo-facts">
             <span class="todo-pill todo-pill-{{ item.priority }}">{{ priority_labels.get(item.priority, item.priority) }}</span>
@@ -295,5 +300,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/todo.js?v=8"></script>
+<script src="/static/todo.js?v=9"></script>
 {% endblock %}

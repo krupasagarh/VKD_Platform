@@ -622,7 +622,9 @@ def _clip(text: str) -> str:
 
 
 def share_task_text(item: dict) -> str:
-    lines = ["VK Digital ToDo", (item.get("title") or "").strip()]
+    from .operator_profile import brand_name
+
+    lines = [f"{brand_name()} ToDo", (item.get("title") or "").strip()]
     bits = [PRIORITY_LABELS.get(item.get("priority") or "", item.get("priority") or "")]
     if item.get("eta_label"):
         bits.append("ETA " + item["eta_label"])
@@ -669,7 +671,9 @@ def _share_item_lines(item: dict, index: int) -> list[str]:
 def share_board_text(board: dict) -> str:
     today_s = board.get("today") or today().isoformat()
     view = board.get("view") or "open"
-    header = "VK Digital ToDo"
+    from .operator_profile import brand_name
+
+    header = f"{brand_name()} ToDo"
     if view == "done":
         header += " · Done"
     elif view == "all":

@@ -1,0 +1,35 @@
+---
+description: Hathway Financials — LCO Party Ledger scrape and finance cards. Apply when the user says Hathway Financials.
+alwaysApply: false
+---
+
+# Hathway Financials (start only when the user says "Hathway Financials")
+
+Do not implement until the user explicitly says **Hathway Financials**. Railtel `/fin_analysis` is already live.
+
+## Portal pull (after existing Hathway login)
+
+1. Go to `https://hathway-connect.com/hathway7/Reports/rptPrePartyLedgerLCO.aspx`
+2. Select **From date** and **To date** from the calendar.
+3. Click **Submit** and wait until the ledger table is generated.
+
+## How to read the generated row
+
+LCO Party Ledger Report for VK DIGITAL CABLE AND BROADBAND.
+
+| Column | Meaning |
+|---|---|
+| Debit | Renewed |
+| Credit | Online top up **plus** any other Hathway credit (package cancel or change) |
+| Closing balance | Wallet balance at that **end date** |
+
+Example (01-Nov-2026 to 29-Nov-2026): Opening 7675.4, Debit 73789.61, Credit 72408.82, Closing 6294.61.
+
+There is **no ANP Share** on Hathway.
+
+## Cards to show
+
+- Total Online Topup
+- Total Renewed
+- Current Wallet Balance
+- Customer collection

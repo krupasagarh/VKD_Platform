@@ -4,6 +4,7 @@
 secrets/
 *.tar
 data/
+operators/
 ui_backup_20260929/
 __pycache__/
 *.pyc

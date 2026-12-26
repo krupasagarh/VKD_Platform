@@ -1,109 +1,151 @@
 {% extends "base.html" %}
 {% set active = "settlements" %}
 {% set r = report if report else none %}
-{% set c = collection if collection else none %}
-{% block title %}{% if r %}Edit settlement{% else %}Settlement report{% endif %} · VK Platform{% endblock %}
+{% set d = due_row if due_row else none %}
+{% block title %}{% if r %}Edit settlement{% else %}Hand over {{ month_label }}{% endif %} · {{ brand_name() }}{% endblock %}
 
 {% block content %}
+<div class="settle-page">
 <div class="page-head">
   <div>
-    <h1>{% if r %}Edit settlement{% else %}Expenses &amp; proofs{% endif %}</h1>
-    <div class="subtle">Collections already in the ledger load below. If a customer paid you cash — including Railtel customers you cannot open — search their name and enter the amount.</div>
+    <h1>{% if r %}Edit settlement{% else %}Hand over {{ month_label }}{% endif %}</h1>
+    <div class="subtle">
+      {{ month_label }} collections.
+      {% if is_settle_month %}Hand over from {{ handover_from_label }} onward.{% else %}This month is still collecting.{% endif %}
+    </div>
   </div>
   <div class="spacer"></div>
-  <a class="btn" href="/settlements">← All settlements</a>
+  <a class="btn" href="/settlements?month={{ month }}">← {{ month_label }}</a>
 </div>
 
-<form class="filters" method="get" action="{% if r %}/settlements/{{ r.id }}/edit{% else %}/settlements/new{% endif %}">
-  {% if everyone %}
-  <div class="field">
-    <label>Agent</label>
-    <select name="agent_id">
-      {% for a in agents %}
-      <option value="{{ a.id }}" {% if selected_agent_id == a.id %}selected{% endif %}>{{ a.name }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  {% endif %}
-  <div class="field">
-    <label>From</label>
-    <input type="date" name="from" required value="{{ period_from }}">
-  </div>
-  <div class="field">
-    <label>To</label>
-    <input type="date" name="to" required value="{{ period_to }}">
-  </div>
-  <button class="btn btn-primary" type="submit">Load collections</button>
-</form>
-
-<div class="stats">
-  <div class="stat">
-    <div class="label">Cable</div>
-    <div class="value">₹{{ (c.cable.total_paise if c else 0)|rupees }}</div>
-    <div class="hint">Agent holds ₹{{ (c.cable.agent_paise if c else 0)|rupees }} · shop ₹{{ (c.cable.owner_paise if c else 0)|rupees }}</div>
-  </div>
-  <div class="stat">
-    <div class="label">Internet</div>
-    <div class="value">₹{{ (c.internet.total_paise if c else 0)|rupees }}</div>
-    <div class="hint">Agent holds ₹{{ (c.internet.agent_paise if c else 0)|rupees }} · shop ₹{{ (c.internet.owner_paise if c else 0)|rupees }}</div>
-  </div>
-  <div class="stat good">
-    <div class="label">{% if everyone %}Already with you{% else %}Already with {{ owner_name }}{% endif %}</div>
-    <div class="value">₹{{ (c.owner_held_paise if c else 0)|rupees }}</div>
-    <div class="hint">{% if everyone %}Scanner / your UPI{% else %}Scanner / UPI to {{ owner_name }}{% endif %}</div>
-  </div>
-  <div class="stat {% if c and c.agent_held_paise > 0 %}warn{% endif %}">
-    <div class="label">{% if c and c.is_owner %}No handover{% elif everyone %}They should settle with you{% else %}You should settle with {{ owner_name }}{% endif %}</div>
-    <div class="value">₹{{ (c.agent_held_paise if c else 0)|rupees }}</div>
-    <div class="hint">Cash, agent UPI, bank, cheque</div>
-  </div>
-</div>
-
-{% if c and c.payments %}
-<div class="card">
-  <div class="card-head"><h2>Recorded collections</h2></div>
-  <div class="table-wrap">
-  <table>
-    <thead>
-      <tr>
-        <th>When</th>
-        <th>Customer</th>
-        <th>Service</th>
-        <th>Mode</th>
-        <th class="num">Amount</th>
-        <th>Held by</th>
-      </tr>
-    </thead>
-    <tbody>
-    {% for p in c.payments %}
-      <tr>
-        <td>{{ p.paid_at }}</td>
-        <td><a href="/customers/{{ p.customer_id }}">{{ p.customer_name }}</a></td>
-        <td>{% if p.group == 'cable' %}Cable{% elif p.group == 'internet' %}Internet{% else %}Other{% endif %}</td>
-        <td>{{ payment_mode_labels.get(p.mode, p.mode) }}</td>
-        <td class="num">₹{{ p.amount_paise|rupees }}</td>
-        <td>{% if p.owner_held %}<span class="badge">{% if everyone %}You{% else %}{{ owner_name }}{% endif %}</span>{% else %}<span class="badge badge-warn">{% if everyone %}Agent{% else %}You{% endif %}</span>{% endif %}</td>
-      </tr>
+{% if not r %}
+<div class="settle-monthbar" role="navigation" aria-label="Collection month">
+  <a class="settle-month-nav" href="/settlements/new?month={{ prev_month }}{% if everyone %}&amp;agent_id={{ selected_agent_id }}{% endif %}">‹</a>
+  <div class="settle-month-chips">
+    {% for chip in choices %}
+    <a class="settle-month-chip{% if chip.key == month %} on{% endif %}"
+       href="/settlements/new?month={{ chip.key }}{% if everyone %}&amp;agent_id={{ selected_agent_id }}{% endif %}">
+      {{ chip.short }}
+    </a>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
+  {% if next_month %}
+  <a class="settle-month-nav" href="/settlements/new?month={{ next_month }}{% if everyone %}&amp;agent_id={{ selected_agent_id }}{% endif %}">›</a>
+  {% else %}
+  <span class="settle-month-nav is-off">›</span>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if everyone and not r %}
+<form class="settle-agent-filter" method="get" action="/settlements/new">
+  <input type="hidden" name="month" value="{{ month }}">
+  <label for="settle-form-agent">Agent</label>
+  <select id="settle-form-agent" name="agent_id" onchange="this.form.submit()">
+    {% for a in agents %}
+    <option value="{{ a.id }}" {% if selected_agent_id == a.id %}selected{% endif %}>{{ a.name }}</option>
+    {% endfor %}
+  </select>
+</form>
+{% endif %}
+
+<div class="card settle-due-card {% if due_paise > 0 %}is-due{% else %}is-clear{% endif %}">
+  <div class="settle-kicker">{{ month_label }} still due</div>
+  <div class="settle-due-value">₹{{ due_paise|rupees }}</div>
+  <div class="settle-due-split">
+    <div><span>Held</span><strong>₹{{ (d.agent_held_paise if d else 0)|rupees }}</strong></div>
+    <div><span>Already with {{ owner_name }}</span><strong>₹{{ (d.owner_held_paise if d else 0)|rupees }}</strong></div>
+    <div><span>Handed</span><strong>₹{{ ((d.handed_paise if d else 0) or 0)|rupees }}</strong></div>
+    <div><span>Expenses</span><strong>₹{{ (d.expenses_paise if d else 0)|rupees }}</strong></div>
   </div>
 </div>
-{% elif c and not c.payment_count %}
-<div class="card"><div class="empty">No recorded collections for these dates. Change From / To and load again, or add cash collected from a customer below.</div></div>
-{% endif %}
 
 <form class="settle-form" method="post" action="{% if r %}/settlements/{{ r.id }}/edit{% else %}/settlements/new{% endif %}" enctype="multipart/form-data">
   <input type="hidden" name="agent_id" value="{{ selected_agent_id }}">
+  <input type="hidden" name="collect_month" value="{{ month }}">
   <input type="hidden" name="period_from" value="{{ period_from }}">
   <input type="hidden" name="period_to" value="{{ period_to }}">
 
   <div class="card">
-    <div class="card-head"><h2>Cash collected from a customer</h2></div>
-    <p class="subtle" style="margin-top:0">
-      Type a name or phone. Every customer is listed — Hathway and Railtel — with area.
-      Use this when someone pays you cash in the field.
-    </p>
+    <div class="card-head"><h2>Handover</h2></div>
+    <div class="field">
+      <label>Handover date</label>
+      <input type="date" name="settled_on" required value="{{ r.settled_on if r else settled_on }}">
+    </div>
+
+    <h3 class="settle-sub">UPI to {{ owner_name }}</h3>
+    <p class="subtle" style="margin-top:0">PhonePe / GPay. Attach the screenshot.</p>
+    <div class="form-grid">
+      <div class="field">
+        <label>Amount</label>
+        <input type="text" name="upi_handover_amount" inputmode="numeric"
+               value="{% if r and r.handed_upi_paise %}{{ r.handed_upi_paise|rupees }}{% elif due_paise %}{{ due_paise|rupees }}{% endif %}"
+               placeholder="0">
+      </div>
+      <div class="field">
+        <label>UPI ID used</label>
+        <input type="text" name="owner_upi_vpa" value="{{ r.owner_upi_vpa if r and r.owner_upi_vpa else default_upi_vpa }}" placeholder="name@ibl" autocomplete="off">
+      </div>
+      <div class="field">
+        <label>Screenshot</label>
+        <label class="settle-file">
+          <input type="file" name="upi_proof_file" accept="image/*" multiple>
+          <span class="settle-file-btn">Choose screenshot</span>
+          <span class="settle-file-name" data-empty="No screenshot selected">No screenshot selected</span>
+        </label>
+      </div>
+    </div>
+    {% set upi_shots = (r.proofs | selectattr('kind', 'equalto', 'upi_handover') | list) if r and r.proofs else [] %}
+    {% if upi_shots %}
+    <div class="settle-proofs">
+      {% for p in upi_shots %}
+      <label class="settle-proof">
+        <a href="/settlements/{{ r.id }}/proofs/{{ p.id }}" target="_blank" rel="noopener">
+          <img src="/settlements/{{ r.id }}/proofs/{{ p.id }}" alt="{{ p.caption or p.original_name }}">
+        </a>
+        <span>{{ p.caption or 'UPI handover' }}</span>
+        <span class="check"><input type="checkbox" name="remove_proof" value="{{ p.id }}"> Remove</span>
+      </label>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <h3 class="settle-sub">Cash handover</h3>
+    <p class="subtle" style="margin-top:0">If you gave cash to {{ owner_name }}, Mom, or anyone else.</p>
+    <div id="cash-rows">
+      {% set cashes = r.cash_handover_lines if r and r.cash_handover_lines else [none] %}
+      {% for line in cashes %}
+      <div class="settle-line settle-line-cash">
+        <div class="field">
+          <label>Amount</label>
+          <input type="text" name="cash_amount" inputmode="numeric"
+                 value="{{ (line.amount_paise|rupees) if line else '' }}" placeholder="0">
+        </div>
+        <div class="field">
+          <label>Handed to</label>
+          <input type="text" name="cash_to" list="cash-to-list"
+                 value="{{ line.handed_to if line else '' }}"
+                 placeholder="{{ owner_name }} / Mom" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>Date</label>
+          <input type="date" name="cash_date" value="{{ line.line_date if line else (r.settled_on if r else settled_on) }}">
+        </div>
+        <button type="button" class="btn btn-small btn-danger js-drop-line" aria-label="Remove">×</button>
+      </div>
+      {% endfor %}
+    </div>
+    <datalist id="cash-to-list">
+      {% for name in cash_recipients or [] %}
+      <option value="{{ name }}"></option>
+      {% endfor %}
+    </datalist>
+    <button type="button" class="btn btn-small" data-clone="cash-rows">+ Add cash handover</button>
+  </div>
+
+  <details class="card settle-fold"{% if r and r.customer_cash_lines %} open{% endif %}>
+    <summary>Cash collected from a customer</summary>
+    <p class="subtle">Only if a payment is missing from the books. Search name or phone.</p>
     <div id="cash-cust-rows">
       {% set cash_custs = r.customer_cash_lines if r and r.customer_cash_lines else [none] %}
       {% for line in cash_custs %}
@@ -150,89 +192,11 @@
       {% endfor %}
     </div>
     <button type="button" class="btn btn-small" data-clone="cash-cust-rows">+ Add another customer</button>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="card-head"><h2>Handover</h2></div>
-    <div class="form-grid">
-      <div class="field">
-        <label>Settlement date</label>
-        <input type="date" name="settled_on" required value="{{ r.settled_on if r else settled_on }}">
-      </div>
-    </div>
-    <h3 class="settle-sub">UPI handover to {{ owner_name }}</h3>
-    <p class="subtle" style="margin-top:0">When you send the settlement by PhonePe / GPay.</p>
-    <div class="form-grid">
-      <div class="field">
-        <label>Amount</label>
-        <input type="text" name="upi_handover_amount" inputmode="numeric"
-               value="{{ (r.handed_upi_paise|rupees) if r and r.handed_upi_paise else '' }}"
-               placeholder="0">
-      </div>
-      <div class="field">
-        <label>UPI ID used</label>
-        <input type="text" name="owner_upi_vpa" value="{{ r.owner_upi_vpa if r else '' }}" placeholder="name@ybl" autocomplete="off">
-      </div>
-      <div class="field">
-        <label>Screenshot</label>
-        <label class="settle-file">
-          <input type="file" name="upi_proof_file" accept="image/*" multiple>
-          <span class="settle-file-btn">Choose screenshot</span>
-          <span class="settle-file-name" data-empty="No screenshot selected">No screenshot selected</span>
-        </label>
-        <p class="subtle" style="margin:6px 0 0">PhonePe / GPay screenshot. You can pick more than one.</p>
-      </div>
-    </div>
-    {% set upi_shots = (r.proofs | selectattr('kind', 'equalto', 'upi_handover') | list) if r and r.proofs else [] %}
-    {% if upi_shots %}
-    <div class="settle-proofs">
-      {% for p in upi_shots %}
-      <label class="settle-proof">
-        <a href="/settlements/{{ r.id }}/proofs/{{ p.id }}" target="_blank" rel="noopener">
-          <img src="/settlements/{{ r.id }}/proofs/{{ p.id }}" alt="{{ p.caption or p.original_name }}">
-        </a>
-        <span>{{ p.caption or 'UPI handover' }}</span>
-        <span class="check"><input type="checkbox" name="remove_proof" value="{{ p.id }}"> Remove</span>
-      </label>
-      {% endfor %}
-    </div>
-    {% endif %}
-    <h3 class="settle-sub">Cash handover</h3>
-    <p class="subtle" style="margin-top:0">When you give cash to {{ owner_name }}, Mom, or anyone else.</p>
-    <div id="cash-rows">
-      {% set cashes = r.cash_handover_lines if r and r.cash_handover_lines else [none] %}
-      {% for line in cashes %}
-      <div class="settle-line settle-line-cash">
-        <div class="field">
-          <label>Amount</label>
-          <input type="text" name="cash_amount" inputmode="numeric"
-                 value="{{ (line.amount_paise|rupees) if line else '' }}" placeholder="0">
-        </div>
-        <div class="field">
-          <label>Handed to</label>
-          <input type="text" name="cash_to" list="cash-to-list"
-                 value="{{ line.handed_to if line else '' }}"
-                 placeholder="{{ owner_name }} / Mom" autocomplete="off">
-        </div>
-        <div class="field">
-          <label>Date</label>
-          <input type="date" name="cash_date" value="{{ line.line_date if line else (r.settled_on if r else settled_on) }}">
-        </div>
-        <button type="button" class="btn btn-small btn-danger js-drop-line" aria-label="Remove">×</button>
-      </div>
-      {% endfor %}
-    </div>
-    <datalist id="cash-to-list">
-      {% for name in cash_recipients or [] %}
-      <option value="{{ name }}"></option>
-      {% endfor %}
-    </datalist>
-    <button type="button" class="btn btn-small" data-clone="cash-rows">+ Add cash handover</button>
-  </div>
-
-  <div class="card">
-    <div class="card-head"><h2>Expenditures</h2></div>
-    <p class="subtle" style="margin-top:0">Meals, parcels, or other — deducted from what the agent still owes.</p>
+  <details class="card settle-fold"{% if r and r.expense_lines %} open{% endif %}>
+    <summary>Expenses</summary>
+    <p class="subtle">Meals, parcels, or other — deducted from what is still due.</p>
     <div id="exp-rows">
       {% set exps = r.expense_lines if r and r.expense_lines else [none] %}
       {% for line in exps %}
@@ -262,14 +226,11 @@
       {% endfor %}
     </div>
     <button type="button" class="btn btn-small" data-clone="exp-rows">+ Add expense</button>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="card-head"><h2>Proof photos</h2></div>
-    <p class="subtle" style="margin-top:0">
-      PhonePe / GPay screenshots, scanner slips, cash photos, or expense bills.
-      JPG, PNG or WebP, up to 8 MB each.
-    </p>
+  <details class="card settle-fold"{% if r and r.proofs %} open{% endif %}>
+    <summary>Other photos</summary>
+    <p class="subtle">Cash photos or expense bills. UPI screenshot goes above.</p>
     {% set other_proofs = (r.proofs | rejectattr('kind', 'equalto', 'upi_handover') | list) if r and r.proofs else [] %}
     {% if other_proofs %}
     <div class="settle-proofs">
@@ -296,7 +257,7 @@
         </div>
         <div class="field">
           <label>Caption</label>
-          <input type="text" name="proof_caption" placeholder="e.g. 20 Sep cash handover">
+          <input type="text" name="proof_caption" placeholder="e.g. cash handover">
         </div>
         <div class="field">
           <label>Photo</label>
@@ -310,19 +271,26 @@
       </div>
     </div>
     <button type="button" class="btn btn-small" data-clone="proof-rows">+ Add another photo</button>
-  </div>
+  </details>
 
   <div class="card">
-    <div class="card-head"><h2>Notes</h2></div>
     <div class="field">
+      <label>Notes</label>
       <textarea name="notes" placeholder="Anything else for this handover">{{ r.notes if r else '' }}</textarea>
     </div>
-    <div class="form-row">
-      <button class="btn btn-primary" type="submit">{% if r %}Save report{% else %}Submit report{% endif %}</button>
-      <a class="btn" href="/settlements">Cancel</a>
+    <div class="form-row settle-submit-row">
+      <button class="btn btn-primary settle-cta" type="submit">{% if r %}Save{% else %}Submit {{ month_label }}{% endif %}</button>
+      <a class="btn" href="/settlements?month={{ month }}">Cancel</a>
     </div>
   </div>
 </form>
+</div>
+<script>
+(function () {
+  var on = document.querySelector(".settle-month-chip.on");
+  if (on && on.scrollIntoView) on.scrollIntoView({ inline: "center", block: "nearest" });
+})();
+</script>
 {% endblock %}
 
 {% block extra_js %}

@@ -2,7 +2,7 @@
 {% set active = "settlements" %}
 {% set r = report %}
 {% set c = r.collection if r.collection else none %}
-{% block title %}Settlement #{{ r.id }} · VK Platform{% endblock %}
+{% block title %}Settlement #{{ r.id }} · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -11,8 +11,8 @@
       <span class="badge">{{ r.agent_username }}</span>
     </h1>
     <div class="subtle">
-      {{ r.period_from|nice_date }} – {{ r.period_to|nice_date }}
-      · settled {{ r.settled_on|nice_date }}
+      Collection {{ r.period_from|nice_date }} – {{ r.period_to|nice_date }}
+      · handed over {{ r.settled_on|nice_date }}
       {% if r.owner_upi_vpa %} · UPI {{ r.owner_upi_vpa }}{% endif %}
     </div>
   </div>
@@ -51,30 +51,6 @@
 </div>
 
 <div class="grid-2">
-  <div class="card">
-    <div class="card-head"><h2>Collections</h2></div>
-    {% if c and c.payments %}
-    <div class="table-wrap">
-    <table>
-      <thead><tr><th>When</th><th>Customer</th><th>Mode</th><th class="num">Amount</th><th>Held by</th></tr></thead>
-      <tbody>
-      {% for p in c.payments %}
-        <tr>
-          <td>{{ p.paid_at }}</td>
-          <td><a href="/customers/{{ p.customer_id }}">{{ p.customer_name }}</a></td>
-          <td>{{ payment_mode_labels.get(p.mode, p.mode) }}</td>
-          <td class="num">₹{{ p.amount_paise|rupees }}</td>
-          <td>{% if p.owner_held %}{% if viewer_is_owner %}You{% else %}{{ owner_name }}{% endif %}{% else %}{% if viewer_is_owner %}Agent{% else %}You{% endif %}{% endif %}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% else %}
-    <p class="subtle">No recorded collections for this period.</p>
-    {% endif %}
-  </div>
-
   <div class="card">
     <div class="card-head"><h2>Expenses</h2></div>
     {% if r.expense_lines %}

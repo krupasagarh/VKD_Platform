@@ -66,7 +66,9 @@ def effective_payee_name(conn: sqlite3.Connection) -> str:
     db_val = (get_setting(conn, "public_pay_upi_payee", "") or "").strip()
     if db_val:
         return db_val
-    return (settings.upi_payee_name or settings.operator or "VK Digital").strip()
+    from .operator_profile import brand_name
+
+    return (settings.upi_payee_name or settings.operator or brand_name()).strip()
 
 
 def public_pay_enabled(conn: sqlite3.Connection) -> bool:

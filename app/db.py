@@ -17,7 +17,7 @@ from typing import Iterator
 from .config import settings
 from .money import now_iso
 
-SCHEMA_VERSION = 61
+SCHEMA_VERSION = 69
 
 # Logged-in agent for the current request, so every activity row knows who and where.
 _current_agent_id: contextvars.ContextVar[int | None] = contextvars.ContextVar(
@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS connections (
     link_since         TEXT NOT NULL DEFAULT '',
     link_days          INTEGER,
     last_synced_at     TEXT,
+    last_status_at     TEXT,
     activated_on       TEXT,
     notes              TEXT,
     portal_account_id  TEXT NOT NULL DEFAULT '',
@@ -209,6 +210,7 @@ CREATE TABLE IF NOT EXISTS upstream_jobs (
     error           TEXT,
     screenshot_path TEXT,
     collect_later   INTEGER NOT NULL DEFAULT 0,
+    wa_mode         TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
@@ -1328,6 +1330,7 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
             customer_id     INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
             connection_id   INTEGER REFERENCES connections(id) ON DELETE SET NULL,
             job_id          INTEGER REFERENCES upstream_jobs(id) ON DELETE SET NULL,
+            payment_id      INTEGER REFERENCES payments(id) ON DELETE SET NULL,
             kind            TEXT NOT NULL DEFAULT 'renewed',
             provider        TEXT NOT NULL DEFAULT '',
             collect_later   INTEGER NOT NULL DEFAULT 0,
@@ -1453,6 +1456,53 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         """,
         "CREATE INDEX IF NOT EXISTS idx_todo_files_todo ON todo_files(todo_id, id)",
     ),
+    62: (
+        "ALTER TABLE customers ADD COLUMN hathway_billing_type TEXT NOT NULL DEFAULT 'postpaid'",
+        "ALTER TABLE customers ADD COLUMN hathway_bill_frequency TEXT NOT NULL DEFAULT 'end_of_month'",
+        "ALTER TABLE customers ADD COLUMN hathway_bill_days INTEGER NOT NULL DEFAULT 30",
+        "ALTER TABLE customers ADD COLUMN hathway_bill_day INTEGER NOT NULL DEFAULT 1",
+    ),
+    63: (
+        # phone / office / off chosen on Collect when a paid renew is queued.
+        "ALTER TABLE upstream_jobs ADD COLUMN wa_mode TEXT NOT NULL DEFAULT ''",
+    ),
+    64: (
+        # Customer self-service house pin, from the public /loc link.
+        "ALTER TABLE customers ADD COLUMN location_token TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_location_token ON customers(location_token)",
+    ),
+    65: (
+        # Collect-only confirmations have no renew job, so the payment sits on the queue row.
+        "ALTER TABLE wa_confirm_queue ADD COLUMN payment_id INTEGER REFERENCES payments(id) ON DELETE SET NULL",
+    ),
+    66: (
+        # Last successful portal status check, stored on the connection itself.
+        "ALTER TABLE connections ADD COLUMN last_status_at TEXT",
+        """
+        UPDATE connections SET last_status_at = (
+            SELECT j.completed_at FROM upstream_jobs j
+            WHERE j.connection_id = connections.id
+              AND j.action = 'status' AND j.status = 'done'
+            ORDER BY j.id DESC LIMIT 1
+        )
+        WHERE last_status_at IS NULL OR last_status_at = ''
+        """,
+    ),
+    67: (
+        # Existing installs keep every provider on until an admin changes the switches.
+        "INSERT INTO settings(key, value) "
+        "SELECT 'enabled_providers', 'railtel,hathway,gtpl,iptv,ott' "
+        "WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'enabled_providers')",
+    ),
+    68: (
+        # GTPL Customer Package Summary: Start Date, End Date, Effective Date.
+        "ALTER TABLE connections ADD COLUMN portal_start_date TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE connections ADD COLUMN portal_effective_date TEXT NOT NULL DEFAULT ''",
+    ),
+    69: (
+        # Chosen GTPL package for a change-package job.
+        "ALTER TABLE upstream_jobs ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''",
+    ),
 }
 
 _write_lock = threading.Lock()
@@ -1543,9 +1593,14 @@ def _bootstrap_data(conn: sqlite3.Connection) -> None:
     ensure_catalog(conn)
     # Hathway showcase demo: keep the DB free of auto-seeded IPTV/OTT sample rows.
     if get_setting(conn, "demo_hathway_slice", "") != "1":
-        ensure_iptv_packages(conn)
-        ensure_iptv_subscriptions(conn)
-        ensure_ott_packages(conn)
+        from .provider_modules import drop_unused_disabled_packages, provider_enabled
+
+        if provider_enabled("iptv", conn):
+            ensure_iptv_packages(conn)
+            ensure_iptv_subscriptions(conn)
+        if provider_enabled("ott", conn):
+            ensure_ott_packages(conn)
+        drop_unused_disabled_packages(conn)
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_bills_followup ON bills(collect_later, status)"
@@ -1565,6 +1620,29 @@ def _bootstrap_data(conn: sqlite3.Connection) -> None:
         pass
     backfill_agent_ids(conn)
     ensure_railtel_exclusive_gst(conn)
+    try:
+        from .hathway_billing import seed_hathway_month_billing
+
+        seed_hathway_month_billing(conn)
+    except sqlite3.OperationalError:
+        pass
+
+
+def _apply_new_operator_providers(conn: sqlite3.Connection, *, fresh: bool) -> None:
+    """A new operator copy starts with only the providers chosen at creation."""
+    if not fresh:
+        return
+    from .operator_profile import is_operator_instance, load_profile
+
+    if not is_operator_instance():
+        return
+    providers = []
+    for item in load_profile().get("providers") or []:
+        key = str(item or "").strip().lower()
+        if key and key not in providers:
+            providers.append(key)
+    if providers:
+        set_setting(conn, "enabled_providers", ",".join(providers))
 
 
 def init_db() -> None:
@@ -1587,6 +1665,7 @@ def init_db() -> None:
             except ValueError:
                 current = 1
             _apply_migrations(conn, from_version=current, ignore_duplicates=False)
+        _apply_new_operator_providers(conn, fresh=fresh)
         _bootstrap_data(conn)
 
 

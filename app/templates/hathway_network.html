@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "hathway_network" %}
-{% block title %}Hathway network · VK Platform{% endblock %}
+{% block title %}Hathway network · {{ brand_name() }}{% endblock %}
 
 {% macro node_chip(n) %}
 <a class="hwn-node {% if n.id == selected %}on{% endif %}" href="/hathway-network?node={{ n.id }}#node-panel">

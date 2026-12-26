@@ -6,7 +6,7 @@
 {% from "_whatsapp_menu.html" import whatsapp_menu %}
 {% from "_phone_cell.html" import phone_cell %}
 {% set active = "customers" %}
-{% block title %}Customers · VK Platform{% endblock %}
+{% block title %}Customers · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -38,18 +38,138 @@
   {% endif %}
 </div>
 
+{% set show_labels = {
+  '': 'All customers',
+  'due': 'Has dues',
+  'expiring': 'Expiring soon',
+  'expired': 'Expired',
+  'hathway_live': 'Hathway, running',
+  'hathway': 'Hathway, all',
+  'iptv_live': 'IPTV, running',
+  'iptv': 'IPTV, all',
+  'ott_live': 'OTT, running',
+  'ott': 'OTT, all',
+  'followup': 'Payment follow-up',
+  'terminated_stb': 'Terminated STB',
+  'free': 'Free STBs',
+  'owner': 'Owner collected'
+} %}
+{% set more_on = provider or area or status or railtel_account or (view and view not in ('due', 'expiring', 'expired')) %}
+<div class="cust-mob-only">
+  <form class="cust-mob-form" method="get" action="/customers">
+    {% if sort %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
+    {% if late_days %}<input type="hidden" name="late_days" value="{{ late_days }}">{% endif %}
+    <label class="cust-mob-field">
+      <span>Search</span>
+      <input type="search" name="q" value="{{ q }}" placeholder="{% if fixed_provider == 'hathway' %}Name, phone, STB{% elif fixed_provider == 'railtel' %}Name, phone, Railtel id{% else %}Name, phone, STB, Railtel id{% endif %}">
+    </label>
+    <label class="cust-mob-field">
+      <span>Show</span>
+      <select name="view" onchange="this.form.submit()">
+        <option value="" {% if not view %}selected{% endif %}>All customers</option>
+        <option value="due" {% if view == 'due' %}selected{% endif %}>Has dues</option>
+        <option value="expiring" {% if view == 'expiring' %}selected{% endif %}>Expiring soon</option>
+        <option value="expired" {% if view == 'expired' %}selected{% endif %}>Expired</option>
+        <option value="followup" {% if view == 'followup' %}selected{% endif %}>Payment follow-up</option>
+        {% if not fixed_provider or fixed_provider == 'hathway' %}
+        <option value="hathway_live" {% if view == 'hathway_live' %}selected{% endif %}>Hathway, running</option>
+        <option value="hathway" {% if view == 'hathway' %}selected{% endif %}>Hathway, all</option>
+        {% endif %}
+        {% if not fixed_provider %}
+        <option value="iptv_live" {% if view == 'iptv_live' %}selected{% endif %}>IPTV, running</option>
+        <option value="iptv" {% if view == 'iptv' %}selected{% endif %}>IPTV, all</option>
+        <option value="ott_live" {% if view == 'ott_live' %}selected{% endif %}>OTT, running</option>
+        <option value="ott" {% if view == 'ott' %}selected{% endif %}>OTT, all</option>
+        {% endif %}
+        <option value="terminated_stb" {% if view == 'terminated_stb' %}selected{% endif %}>Terminated STB</option>
+        <option value="free" {% if view == 'free' %}selected{% endif %}>Free STBs</option>
+        {% if can('agents') %}
+        <option value="owner" {% if view == 'owner' %}selected{% endif %}>Owner collected</option>
+        {% endif %}
+      </select>
+    </label>
+    <details class="cust-mob-more">
+      <summary>Filters{% if more_on %} · on{% endif %}</summary>
+      {% if not fixed_provider %}
+      <label class="cust-mob-field">
+        <span>Service</span>
+        <select name="provider">
+          <option value="">Any</option>
+          {% for p in providers %}
+          <option value="{{ p }}" {% if provider == p %}selected{% endif %}>{{ provider_labels.get(p, p) }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% else %}
+      <input type="hidden" name="provider" value="{{ fixed_provider }}">
+      {% endif %}
+      {% if provider_on('railtel') and (not fixed_provider or fixed_provider == 'railtel') and not (is_operator_instance is defined and is_operator_instance()) %}
+      <label class="cust-mob-field">
+        <span>Railtel dealer</span>
+        <select name="railtel_account">
+          <option value="">All Railtel</option>
+          {% for dealer_id, dealer_name in railtel_dealers %}
+          <option value="{{ dealer_id }}" {% if railtel_account == dealer_id %}selected{% endif %}>{{ dealer_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <label class="cust-mob-field">
+        <span>Area</span>
+        <select name="area">
+          <option value="">Any</option>
+          <option value="{{ none_area }}" {% if area == none_area %}selected{% endif %}>No area set</option>
+          {% for a in areas %}
+          <option value="{{ a }}" {% if area|lower == a|lower %}selected{% endif %}>{{ a }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="cust-mob-field">
+        <span>Status</span>
+        <select name="status">
+          <option value="">Any</option>
+          {% for s in ['active', 'inactive', 'suspended'] %}
+          <option value="{{ s }}" {% if status == s %}selected{% endif %}>{{ s }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <div class="cust-mob-actions">
+        <button class="btn btn-primary" type="submit">Show customers</button>
+      </div>
+    </details>
+    <div class="cust-mob-actions">
+      <button class="btn" type="submit">Search</button>
+      {% if q or provider or status or area or view or railtel_account %}
+      <a class="btn" href="/customers">Clear</a>
+      {% endif %}
+    </div>
+  </form>
+  {% if view or provider or area or status or railtel_account %}
+  <p class="cust-mob-now">
+    Showing {{ show_labels.get(view, view or 'All customers') }}
+    {% if provider %} · {{ provider_labels.get(provider, provider) }}{% endif %}
+    {% if railtel_account %} · {{ railtel_dealer_labels.get(railtel_account, railtel_account) }}{% endif %}
+    {% if area %} · {{ 'No area set' if area == none_area else area }}{% endif %}
+    {% if status %} · {{ status }}{% endif %}
+  </p>
+  {% endif %}
+</div>
+
+<div class="cust-desk-only">
 <div class="tabs">
   <a href="/customers{% if filter_q %}?{{ filter_q }}{% endif %}" class="{% if not view %}on{% endif %}">All</a>
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=due" class="{% if view == 'due' %}on{% endif %}">Has dues</a>
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=expiring" class="{% if view == 'expiring' %}on{% endif %}">Expiring soon</a>
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=expired" class="{% if view == 'expired' %}on{% endif %}">Expired</a>
-  {% if not fixed_provider or fixed_provider == 'hathway' %}
+  {% if provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=hathway_live" class="{% if view == 'hathway_live' %}on{% endif %}">Hathway live</a>
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=hathway" class="{% if view == 'hathway' %}on{% endif %}">Hathway all</a>
   {% endif %}
-  {% if not fixed_provider %}
+  {% if not fixed_provider and provider_on('iptv') %}
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=iptv_live" class="{% if view == 'iptv_live' %}on{% endif %}">IPTV live</a>
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=iptv" class="{% if view == 'iptv' %}on{% endif %}">IPTV all</a>
+  {% endif %}
+  {% if not fixed_provider and provider_on('ott') %}
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=ott_live" class="{% if view == 'ott_live' %}on{% endif %}">OTT live</a>
   <a href="/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=ott" class="{% if view == 'ott' %}on{% endif %}">OTT all</a>
   {% endif %}
@@ -61,7 +181,7 @@
   {% endif %}
 </div>
 
-{% if not fixed_provider or fixed_provider == 'railtel' %}
+{% if provider_on('railtel') and (not fixed_provider or fixed_provider == 'railtel') and not (is_operator_instance is defined and is_operator_instance()) %}
 <div class="tabs tabs-dealers">
   <span class="tabs-label">Railtel dealer</span>
   <a href="/customers?{% if dealer_filter_q %}{{ dealer_filter_q }}&{% endif %}provider=railtel" class="{% if provider == 'railtel' and not railtel_account %}on{% endif %}">All Railtel</a>
@@ -117,6 +237,7 @@
   {% if filter_n %}<span class="filter-count">{{ filter_n }} filter{{ 's' if filter_n != 1 else '' }}</span>{% endif %}
   {% if q or provider or status or area or view or railtel_account %}<a class="btn" href="/customers">Clear filters</a>{% endif %}
 </form>
+</div>
 
 <div class="card">
 {% if result.rows %}
@@ -155,7 +276,7 @@
       </td>
       <td>
         {% set list_next = request.url.path ~ ('?' ~ list_qs if list_qs else '') %}
-        {{ provider_connection_tags(c, provider_labels, next_url=list_next, allow_check=can('portal_actions'), only_provider=fixed_provider) }}
+        {{ provider_connection_tags(c, provider_labels, next_url=list_next, allow_check=can_check, only_provider=fixed_provider) }}
         {% if c.active_count or c.connection_count %}
         <div class="subtle" style="margin-top:6px">{{ c.active_count }}/{{ c.connection_count }} active</div>
         {% endif %}

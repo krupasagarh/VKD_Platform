@@ -79,6 +79,25 @@ TEMPLATES: list[dict] = [
         ),
     },
     {
+        "key": "payment_and_renewed",
+        "group": "customer",
+        "label": "Payment received and renewed",
+        "used_for": "After Collect queues a renew: one WhatsApp after the portal renew succeeds. Same English text for Railtel, Hathway, and other providers.",
+        "placeholders": {
+            "name": "Customer name",
+            "service": "Railtel / Hathway cable TV / ANT IPTV / SmartPlay OTT",
+            "amount": "Amount received, e.g. ₹600",
+        },
+        "default": (
+            "Hi {name},\n"
+            "\n"
+            "Your payment of {amount} has been received and your {service} service "
+            "has been renewed. Service will be up and working in some time, if there "
+            "is any issue please call back.\n"
+            "\n" + _SIGN_OFF
+        ),
+    },
+    {
         "key": "renew_followup",
         "group": "customer",
         "label": "Payment reminder",
@@ -339,14 +358,14 @@ TEMPLATES: list[dict] = [
         "default": (
             "ನಮಸ್ಕಾರ {name},\n"
             "\n"
-            "STB ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲವೇ? ಈ ಲಿಂಕ್ ತೆರೆಯಿರಿ. ಪ್ಯಾಕ್ ಪರಿಶೀಲಿಸಿ, ಬೇಕಾದರೆ ವಿಜಿಟ್ ಏರ್ಪಡಿಸುತ್ತೇವೆ.\n"
+            "STB ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲವೇ? ಕೆಳಗಿನ ಲಿಂಕ್ ತೆರೆಯಿರಿ. ಪ್ಯಾಕ್ ಪರಿಶೀಲಿಸಿ, ಬೇಕಾದರೆ ವಿಜಿಟ್ ಏರ್ಪಡಿಸುತ್ತೇವೆ.\n"
             "Hathway ಮಾಸಿಕ ಪೋಸ್ಟ್‌ಪೇಡ್ — ನೀವು ಕಳೆದ ತಿಂಗಳ ಬಿಲ್ ರಿಚಾರ್ಜ್ ಸಮಯದಲ್ಲಿ ಪಾವತಿ ಮಾಡುತ್ತೀರಿ, ಪ್ರೀಪೇಡ್ ಅಲ್ಲ.\n"
-            "{help_url}\n"
             "\n"
             "Hi {name},\n"
             "\n"
-            "STB not working? Open this link. We will check your pack and raise a visit if needed.\n"
+            "STB not working? Open the link below. We will check your pack and raise a visit if needed.\n"
             "Hathway is monthly postpaid — you pay last month's bill at recharge, not a prepaid recharge.\n"
+            "\n"
             "{help_url}\n"
             "\n" + _HW_SIGN
         ),
@@ -361,13 +380,16 @@ TEMPLATES: list[dict] = [
             "review_url": "Google listing / write-a-review link",
         },
         "default": (
+            "ನಮಸ್ಕಾರ {name},\n"
+            "\n"
+            "ನಮ್ಮ ಸೇವೆಯ ಗುಣಮಟ್ಟವನ್ನು ತೋರಿಸಲು Google ನಲ್ಲಿ ಒಂದು ರಿವ್ಯೂ ಕೊಡಿ.\n"
+            "\n"
             "Hi {name},\n"
             "\n"
-            "If you are happy with our service, a Google review would mean a lot. "
-            "It helps other families in Tiptur find us, and it motivates our team to keep the service top notch.\n"
+            "Please leave a Google review to show the quality of our service.\n"
             "\n"
             "{review_url}\n"
-            "\n" + _SIGN_OFF
+            "\n" + _HW_SIGN
         ),
     },
     {
@@ -382,15 +404,11 @@ TEMPLATES: list[dict] = [
         "default": (
             "ನಮಸ್ಕಾರ {name},\n"
             "\n"
-            "ನಮ್ಮ ಸೇವೆ ಇಷ್ಟವಾದರೆ Google ರಿವ್ಯೂ ಕೊಡಿ. ತಿಪಟೂರಿನ ಇತರ ಕುಟುಂಬಗಳಿಗೆ ಸಹಾಯವಾಗುತ್ತದೆ, "
-            "ನಮ್ಮ ತಂಡಕ್ಕೆ ಸೇವೆ ಉತ್ತಮವಾಗಿಡಲು ಪ್ರೋತ್ಸಾಹ.\n"
-            "\n"
-            "{review_url}\n"
+            "ನಮ್ಮ ಸೇವೆಯ ಗುಣಮಟ್ಟವನ್ನು ತೋರಿಸಲು Google ನಲ್ಲಿ ಒಂದು ರಿವ್ಯೂ ಕೊಡಿ.\n"
             "\n"
             "Hi {name},\n"
             "\n"
-            "If you are happy with our service, a Google review would mean a lot. "
-            "It helps other families in Tiptur find us, and it motivates our team to keep the service top notch.\n"
+            "Please leave a Google review to show the quality of our service.\n"
             "\n"
             "{review_url}\n"
             "\n" + _HW_SIGN
@@ -405,10 +423,12 @@ TEMPLATES: list[dict] = [
             "name": "Customer name",
             "service": "Service name",
             "up_line": "“Internet would be up in few min” (Railtel) or “it should be up in few min”",
+            "connection_id": "Hathway STB or Railtel ID. Left out for ANT IPTV and SmartPlay.",
         },
         "default": (
             "Hi {name},\n"
             "Your {service} has renewed/recharged, {up_line}. If not please call or msg\n"
+            "{connection_id}\n"
             + _SIGN_OFF
         ),
     },
@@ -419,13 +439,16 @@ TEMPLATES: list[dict] = [
         "used_for": "Sent automatically after a Hathway portal recharge succeeds — Kannada first, then English.",
         "placeholders": {
             "name": "Customer name",
+            "connection_id": "Hathway STB ID, e.g. STB: N70150032970",
         },
         "default": (
             "ನಮಸ್ಕಾರ {name},\n"
             "ನಿಮ್ಮ Hathway ಕೇಬಲ್ ಟಿವಿ ರಿಚಾರ್ಜ್ ಆಗಿದೆ, ಶೀಘ್ರದಲ್ಲೇ ಸೇವೆ ಸರಿಯಾಗುತ್ತದೆ. ಇಲ್ಲದಿದ್ದರೆ ಕರೆ ಅಥವಾ ಮೆಸೇಜ್ ಮಾಡಿ.\n"
+            "{connection_id}\n"
             "\n"
             "Hi {name},\n"
             "Your Hathway cable TV has renewed/recharged, it should be up in few min. If not please call or msg\n"
+            "{connection_id}\n"
             "\n" + _HW_SIGN
         ),
     },
@@ -567,7 +590,7 @@ TEMPLATES: list[dict] = [
             "ಸರಿಪಡಿಸಿದ ದಿನಾಂಕ: {fixed_at}\n"
             "ಸಮಯ: {fix_time}\n"
             "\n"
-            "ನಮ್ಮ ಸೇವೆ ಹೇಗಿತ್ತು? ರೇಟ್ ಮಾಡಿ (5 ಸೆಕೆಂಡ್): {rating_link}\n"
+            "ನಮ್ಮ ಸೇವೆ ಹೇಗಿತ್ತು? ಕೆಳಗಿನ ಲಿಂಕ್‌ನಲ್ಲಿ ರೇಟ್ ಮಾಡಿ.\n"
             "\n"
             "ಇನ್ನೂ ಸಮಸ್ಯೆ ಇದ್ದರೆ ಈ ಮೆಸೇಜ್‌ಗೆ ಉತ್ತರಿಸಿ.\n"
             "\n"
@@ -580,7 +603,9 @@ TEMPLATES: list[dict] = [
             "Fixed on: {fixed_at}\n"
             "Fixed in: {fix_time}\n"
             "\n"
-            "How did we do? Please rate us (takes 5 seconds): {rating_link}\n"
+            "How did we do? Please rate us on the link below.\n"
+            "\n"
+            "{rating_link}\n"
             "\n"
             "If you still face any issue, please reply to this message.\n"
             "\n" + _HW_SIGN
@@ -794,6 +819,7 @@ SAMPLE_VALUES: dict[str, str] = {
     "renew_line_kn": "ಶೀಘ್ರದಲ್ಲೇ ರಿಚಾರ್ಜ್ ಮಾಡಲಾಗುವುದು.",
     "status_phrase_kn": "15 Nov 2026 ರಂದು ಅವಧಿ ಮುಗಿದಿದೆ",
     "up_line": "Internet would be up in few min",
+    "connection_id": "Railtel ID: ka.rameshk",
     "invoice_no": "RWKA09-26-014710",
     "download_url": "https://vkdigital.tipturbroadband.in/railtel-invoices/12/pdf",
     "title": "No internet",
@@ -923,10 +949,16 @@ def render_text(text: str, values: dict) -> str:
 def render(key: str, **values) -> str:
     spec = TEMPLATES_BY_KEY[key]
     full = {p: values.get(p, "") for p in spec["placeholders"]}
-    return render_text(get_template(key), full)
+    from .operator_profile import brand_copy
+
+    return brand_copy(render_text(get_template(key), full))
 
 
 def preview(key: str, text: str | None = None) -> str:
     spec = TEMPLATES_BY_KEY[key]
     sample = {p: SAMPLE_VALUES.get(p, p) for p in spec["placeholders"]}
-    return render_text(text if text is not None else get_template(key), sample)
+    if key == "renewed_hathway":
+        sample["connection_id"] = "STB: N70150032970"
+    from .operator_profile import brand_copy
+
+    return brand_copy(render_text(text if text is not None else get_template(key), sample))

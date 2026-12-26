@@ -18,10 +18,16 @@ CABLEWAY_DATA_DIR = WORKSPACE_DIR / "cableway_automation" / "data"
 # wins where they overlap. Neither may override a variable already in the environment:
 # scripts set VK_PLATFORM_UPSTREAM_MODE=simulate to stay off the real portals, and a
 # .env that clobbered that would drive live Railtel/Hathway logins from a test run.
-for _key, _value in {
-    **dotenv_values(WORKSPACE_DIR / ".env"),
-    **dotenv_values(PROJECT_DIR / ".env"),
-}.items():
+# A separately created operator copy loads only its own .env, never VK Digital logins.
+_operator_dir = (os.getenv("VK_PLATFORM_OPERATOR_DIR") or "").strip()
+if _operator_dir:
+    _env_sources = dotenv_values(Path(_operator_dir) / ".env")
+else:
+    _env_sources = {
+        **dotenv_values(WORKSPACE_DIR / ".env"),
+        **dotenv_values(PROJECT_DIR / ".env"),
+    }
+for _key, _value in _env_sources.items():
     if _value is not None and _key not in os.environ:
         os.environ[_key] = _value
 
@@ -108,7 +114,8 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    data_dir = PROJECT_DIR / "data"
+    data_raw = (os.getenv("VK_PLATFORM_DATA_DIR") or "").strip()
+    data_dir = Path(data_raw) if data_raw else PROJECT_DIR / "data"
     db_raw = (os.getenv("VK_PLATFORM_DB") or "").strip()
     db_path = Path(db_raw) if db_raw else data_dir / "vk_platform.db"
 

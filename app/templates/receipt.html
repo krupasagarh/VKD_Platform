@@ -140,8 +140,8 @@
 
     <div class="head">
       <div class="brand">
-        <img src="/static/logo-wordmark.png?v=2" alt="VK Digital">
-        <div class="tag">Cable TV &amp; Broadband · Tiptur, Karnataka</div>
+        <img src="{{ brand_logo_url() }}" alt="{{ brand_name() }}">
+        <div class="tag">{{ brand_tagline() }}</div>
       </div>
       <div class="doc">
         <div class="title">PAYMENT RECEIPT</div>
@@ -167,7 +167,7 @@
         <table class="kv">
           <tr><td>Payment mode</td><td>{{ mode_labels.get(payment.mode, payment.mode|capitalize) }}</td></tr>
           {% if payment.reference %}<tr><td>Reference</td><td>{{ payment.reference }}</td></tr>{% endif %}
-          <tr><td>Collected by</td><td>{{ payment.collected_by or "VK Digital office" }}</td></tr>
+          <tr><td>Collected by</td><td>{{ payment.collected_by or (brand_name() ~ " office") }}</td></tr>
         </table>
       </div>
     </div>
@@ -230,7 +230,7 @@
 
     <div class="foot">
       <div>
-        <div class="thanks">Thank you for choosing VK Digital.</div>
+        <div class="thanks">Thank you for choosing {{ brand_name() }}.</div>
         <div class="note">This is a computer-generated receipt and does not require a signature.</div>
       </div>
     </div>

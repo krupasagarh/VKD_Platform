@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -124,9 +124,18 @@ def _whatsapp_payment_filter(name, phone, provider=None, providers_csv=None):
         return None
 
 
-def _whatsapp_renewed_filter(name, phone, provider=None, providers_csv=None):
+def _whatsapp_renewed_filter(
+    name, phone, provider=None, providers_csv=None, connection_id=None, upstream_id=None
+):
     try:
-        return renewed_whatsapp_url(name, phone, provider, providers_csv=providers_csv)
+        return renewed_whatsapp_url(
+            name,
+            phone,
+            provider,
+            providers_csv=providers_csv,
+            connection_id=connection_id,
+            upstream_id=upstream_id,
+        )
     except Exception:
         log.exception("WhatsApp renewed link failed for %r", name)
         return None
@@ -195,7 +204,9 @@ templates.env.filters["whatsapp_invoice"] = _whatsapp_invoice_filter
 templates.env.globals["whatsapp_invoice_url"] = _whatsapp_invoice_filter
 
 
-def _complaint_whatsapp_links_filter(complaint_id, assigned_agent_id=None, event=None):
+def _complaint_whatsapp_links_filter(
+    complaint_id, assigned_agent_id=None, event=None, allow_customer_fixed=True
+):
     try:
         from .whatsapp_notify import complaint_whatsapp_links_for_ui
 
@@ -204,6 +215,7 @@ def _complaint_whatsapp_links_filter(complaint_id, assigned_agent_id=None, event
             int(complaint_id),
             assigned_agent_id=aid,
             event=(event or "").strip() or None,
+            allow_customer_fixed=bool(allow_customer_fixed),
         )
     except Exception:
         log.exception("Complaint WhatsApp links failed for #%s", complaint_id)
@@ -298,6 +310,34 @@ from .upstream.providers import is_hybrid_hathway_stb
 templates.env.globals["is_hybrid_hathway_stb"] = is_hybrid_hathway_stb
 templates.env.globals["is_demo_instance"] = is_demo_instance
 templates.env.globals["demo_port"] = DEMO_PORT
+from .operator_profile import (
+    brand_icon_url,
+    brand_logo_url,
+    brand_name,
+    brand_phone,
+    brand_place,
+    brand_print_logo_url,
+    brand_tagline,
+    can_create_operators,
+    default_pincode,
+    default_town,
+    is_operator_instance,
+)
+
+templates.env.globals["brand_name"] = brand_name
+templates.env.globals["brand_place"] = brand_place
+templates.env.globals["brand_phone"] = brand_phone
+templates.env.globals["brand_tagline"] = brand_tagline
+templates.env.globals["brand_logo_url"] = brand_logo_url
+templates.env.globals["brand_print_logo_url"] = brand_print_logo_url
+templates.env.globals["brand_icon_url"] = brand_icon_url
+templates.env.globals["is_operator_instance"] = is_operator_instance
+templates.env.globals["can_create_operators"] = can_create_operators
+from .platform_features import feature_enabled
+
+templates.env.globals["feature_on"] = feature_enabled
+templates.env.globals["default_town"] = default_town
+templates.env.globals["default_pincode"] = default_pincode
 
 from .routes.pages import maps_nav_url, maps_search_url, maps_view_url
 
@@ -325,6 +365,9 @@ async def lifespan(app: FastAPI):
     from .ops_schedule import start_scheduler as start_ops_schedule
 
     start_ops_schedule()
+    from .hathway_billing import start_scheduler as start_hathway_billing
+
+    start_hathway_billing()
     if settings.whatsapp_web_auto_send:
         import threading
 
@@ -355,10 +398,12 @@ async def lifespan(app: FastAPI):
         from .expired_status_schedule import stop_expired_status_scheduler
         from .advance_auto_renew import stop_scheduler as stop_advance_auto_renew
         from .ops_schedule import stop_scheduler as stop_ops_schedule
+        from .hathway_billing import stop_scheduler as stop_hathway_billing
 
         stop_expired_status_scheduler()
         stop_advance_auto_renew()
         stop_ops_schedule()
+        stop_hathway_billing()
         job_queue.stop_worker()
         if settings.whatsapp_web_auto_send:
             from .whatsapp_send import close_whatsapp_session
@@ -408,7 +453,25 @@ def _bind_session(request: Request):
     needed = auth.path_permission(request.url.path)
     if needed and not auth.can(request.state.agent, needed):
         return auth.redirect_forbidden()
+    from .provider_modules import blocked_provider_for_path, disabled_message
+    from .platform_features import blocked_feature_for_path, disabled_message as feature_disabled_message
+
+    blocked = blocked_provider_for_path(request.url.path)
+    if blocked:
+        return auth.redirect_forbidden(disabled_message(blocked))
+    blocked_feature = blocked_feature_for_path(request.url.path)
+    if blocked_feature:
+        return _feature_blocked(request, feature_disabled_message(blocked_feature))
     return _field_duty_block(request)
+
+
+def _feature_blocked(request: Request, message: str):
+    path = request.url.path or ""
+    if path.startswith("/api/") or request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"detail": message}, status_code=403)
+    if auth.is_public_path(path):
+        return HTMLResponse(f"<p>{message}</p>", status_code=404)
+    return auth.redirect_forbidden(message)
 
 
 def _field_duty_block(request: Request):
@@ -419,7 +482,10 @@ def _field_duty_block(request: Request):
     if path.startswith(_DUTY_FREE_PATHS) or path.endswith("/line-help"):
         return None
     from . import field as field_mod
+    from .platform_features import feature_enabled
 
+    if not feature_enabled("field"):
+        return None
     agent = request.state.agent
     if not field_mod.needs_field_duty(agent) or field_mod.is_field_duty_on(agent):
         return None
@@ -450,6 +516,11 @@ def create_app() -> FastAPI:
         set_fetch_request(request.headers.get("x-requested-with", "").lower() == "fetch")
         if auth.is_public_path(request.url.path):
             try:
+                from .platform_features import blocked_feature_for_path, disabled_message
+
+                blocked_feature = blocked_feature_for_path(request.url.path)
+                if blocked_feature:
+                    return _feature_blocked(request, disabled_message(blocked_feature))
                 return await call_next(request)
             finally:
                 set_fetch_request(False)
@@ -466,15 +537,17 @@ def create_app() -> FastAPI:
             set_current_agent(None)
             set_fetch_request(False)
 
-    from .routes import api, hathway_net, line_help, lines, pages, pages_v2, pay_portal, rating, todo  # imported here so templates are configured first
+    from .routes import api, customer_location, hathway_net, line_help, lines, operators, pages, pages_v2, pay_portal, rating, todo  # imported here so templates are configured first
     from .brand import router as brand_router
 
     app.include_router(pages.router)
+    app.include_router(operators.router)
     app.include_router(brand_router)
     app.include_router(line_help.router)
     app.include_router(lines.router)
     app.include_router(hathway_net.router)
     app.include_router(rating.router)
+    app.include_router(customer_location.router)
     app.include_router(pages_v2.router)
     app.include_router(todo.router)
     app.include_router(pay_portal.router)
@@ -499,7 +572,9 @@ def create_app() -> FastAPI:
 
     @app.get("/favicon.ico")
     async def favicon():
-        return RedirectResponse("/static/favicon.png", status_code=307)
+        from .operator_profile import brand_icon_url
+
+        return RedirectResponse(brand_icon_url(), status_code=307)
 
     return app
 

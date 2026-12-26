@@ -11,6 +11,7 @@ from .. import auth, public_pay
 from ..config import settings
 from ..db import connection, transaction
 from ..money import now_iso, to_paise
+from ..platform_features import feature_enabled
 from .pages import _redirect, _render
 
 router = APIRouter()
@@ -379,7 +380,7 @@ def pay_admin_confirm(
                 agent_name=agent.get("name") or settings.operator,
                 agent_id=int(agent["id"]) if agent.get("id") else None,
                 queue_renew=renew,
-                can_portal=auth.can(request.state.agent, "portal_actions"),
+                can_portal=auth.can(request.state.agent, "portal_actions") and feature_enabled("portal"),
             )
     except ValueError as exc:
         dest = (next or "").strip() or "/pay/admin"
@@ -429,7 +430,7 @@ def customer_pay_intent_confirm(
                 agent_name=agent.get("name") or settings.operator,
                 agent_id=int(agent["id"]) if agent.get("id") else None,
                 queue_renew=renew,
-                can_portal=auth.can(request.state.agent, "portal_actions"),
+                can_portal=auth.can(request.state.agent, "portal_actions") and feature_enabled("portal"),
             )
     except ValueError as exc:
         return _redirect(f"/customers/{customer_id}", flash=str(exc), level="err")

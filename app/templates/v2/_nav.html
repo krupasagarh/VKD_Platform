@@ -5,7 +5,7 @@
       Home
     </span>
   </a>
-  {% if can('customers_view') or can('payments') %}
+  {% if feature_on('customers') and (can('customers_view') or can('payments')) %}
   <a href="/v2/customers" class="{% if active == 'customers' %}on{% endif %}">
     <span class="v2-nav-item">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
@@ -13,7 +13,7 @@
     </span>
   </a>
   {% endif %}
-  {% if can('payments') %}
+  {% if can('payments') and feature_on('customer_pay') %}
   <a href="/v2/pay-qr" class="{% if active == 'pay_qr' %}on{% endif %}">
     <span class="v2-nav-item">
       {% if nav.pay_portal_open %}<span class="badge">{{ nav.pay_portal_open }}</span>{% endif %}
@@ -22,7 +22,7 @@
     </span>
   </a>
   {% endif %}
-  {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
+  {% if feature_on('settlements') and (can('payments') or can('complaints') or can('agents') or can('customers_view')) %}
   <a href="/settlements" class="{% if active == 'settlements' %}on{% endif %}">
     <span class="v2-nav-item">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M7 15h.01M11 15h4"/></svg>

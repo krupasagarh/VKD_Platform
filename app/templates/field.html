@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "field" %}
-{% block title %}Field agents · VK Platform{% endblock %}
+{% block title %}Field agents · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -13,7 +13,7 @@
   </div>
   <div class="spacer"></div>
   <a class="btn btn-primary" href="/settlements/new">+ Settlement</a>
-  <a class="btn" href="/settlements{% if day %}?from={{ day }}&to={{ day }}{% endif %}">Settlements</a>
+  <a class="btn" href="/settlements">Settlements</a>
   <form class="filters" method="get" action="/field" style="margin:0">
     <div class="field">
       <label>Day</label>

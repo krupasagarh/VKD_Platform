@@ -36,7 +36,7 @@
       Complaint: <strong>{{ c.title }}</strong>{% if c.resolved_by %}, fixed by {{ c.resolved_by }}{% endif %}.
     </p>
     {% if staff_blocked %}
-    <p class="pay-lead">This link is for the customer. You are signed in as <strong>{{ staff_name or 'staff' }}</strong>, so the rating cannot be saved from this phone. Send the WhatsApp to the customer and let them tap the stars.</p>
+    <p class="pay-lead">This link is for the customer. You are signed in as <strong>{{ staff_name or 'staff' }}</strong>, so a rating cannot be saved from a staff phone. The customer opens the WhatsApp and taps the stars.</p>
     {% else %}
     <form method="post" action="/rate/{{ token }}">
       <div class="rate-stars" role="radiogroup" aria-label="Rating">

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="{% if field_duty_on %}#14532d{% else %}#0a0a0a{% endif %}">
-  <title>{% block title %}VK Digital{% endblock %}</title>
-  <link rel="stylesheet" href="/static/app.css?v=wa-phone">
-  <link rel="icon" href="/static/favicon.png?v=1">
+  <title>{% block title %}{{ brand_name() }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css?v=fold-list">
+  <link rel="icon" href="{{ brand_icon_url() }}">
 </head>
 <body{% if request.cookies.get('vk_ui') == 'v2' or field_duty_on %} class="{% if request.cookies.get('vk_ui') == 'v2' %}ui-v2{% endif %}{% if field_duty_on %} field-on-duty{% endif %}"{% endif %}
       {% if needs_field_duty %} data-field-duty="{{ 'on' if field_duty_on else 'off' }}"{% endif %}>
@@ -20,12 +20,12 @@
   {% if is_demo_instance is defined and is_demo_instance() %}
   <a class="brand brand-demo" href="/" aria-label="Demo site">Demo</a>
   {% else %}
-  <a class="brand" href="/" aria-label="VK Digital">
-    <img src="/static/logo-wordmark.png?v=2" alt="VK Digital" class="brand-logo">
+  <a class="brand" href="/" aria-label="{{ brand_name() }}">
+    <img src="{{ brand_logo_url() }}" alt="{{ brand_name() }}" class="brand-logo">
   </a>
   {% endif %}
   <form class="topbar-search" action="/customers" method="get">
-    {{ search_field('q', q|default(''), 'Name, phone, STB' ~ ('' if fixed_provider == 'hathway' else ', Railtel id') ~ ' — press /', 'topbar-search-field') }}
+    {{ search_field('q', q|default(''), 'Name, phone, STB' ~ (', Railtel id' if provider_on is defined and provider_on('railtel') and fixed_provider != 'hathway' else '') ~ ' — press /', 'topbar-search-field') }}
   </form>
   <div class="topbar-right">
     {% if current_agent %}
@@ -55,42 +55,59 @@
     <div class="nav-group">
       <div class="nav-group-label">Overview</div>
       <a href="/" class="{% if active == 'dashboard' %}on{% endif %}">Dashboard</a>
-      {% if can('activity') %}
+      {% if can('activity') and feature_on('activity') %}
       <a href="/activity" class="{% if active == 'activity' %}on{% endif %}">Activity</a>
-      <a href="/reports" class="{% if active == 'reports' %}on{% endif %}">Reports</a>
-      {% if current_agent and current_agent.role == 'admin' %}
-      <a href="/fin_analysis" class="{% if active == 'fin_analysis' %}on{% endif %}">Finance analysis</a>
       {% endif %}
+      {% if can('activity') and feature_on('reports') %}
+      <a href="/reports" class="{% if active == 'reports' %}on{% endif %}">Reports</a>
+      {% endif %}
+      {% if current_agent and current_agent.role == 'admin' and feature_on('finance') %}
+      <a href="/fin_analysis" class="{% if active == 'fin_analysis' %}on{% endif %}">Finance analysis</a>
       {% endif %}
     </div>
     {% if can('customers_view') or can('payments') %}
     <div class="nav-group">
       <div class="nav-group-label">Customers</div>
+      {% if feature_on('customers') %}
       <a href="/customers" class="{% if active == 'customers' %}on{% endif %}">Customers</a>
-      {% if not fixed_provider or fixed_provider == 'hathway' %}
+      {% endif %}
+      {% if feature_on('hathway_stbs') and provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
       <a href="/stbs" class="{% if active == 'stbs' %}on{% endif %}">Hathway STBs</a>
-      {% if can('customers_view') %}
+      {% endif %}
+      {% if can('customers_view') and feature_on('stb_lookup') and provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
       <a href="/stbs/lookup" class="{% if active == 'stb_lookup' %}on{% endif %}">STB lookup</a>
       {% endif %}
-      {% endif %}
       {% if not fixed_provider %}
+      {% if provider_on('gtpl') and feature_on('providers') %}
+      <a href="/providers#gtpl" class="{% if active == 'providers' %}on{% endif %}">GTPL</a>
+      {% endif %}
+      {% if provider_on('iptv') and feature_on('iptv') %}
       <a href="/iptv" class="{% if active == 'iptv' %}on{% endif %}">ANT IPTV</a>
+      {% endif %}
+      {% if provider_on('ott') and feature_on('ott') %}
       <a href="/ott" class="{% if active == 'ott' %}on{% endif %}">SmartPlay OTT</a>
       {% endif %}
-      {% if can('packages') %}
+      {% endif %}
+      {% if can('packages') and feature_on('plans') %}
       <a href="/packages" class="{% if active == 'packages' %}on{% endif %}">Plans</a>
       {% endif %}
+      {% if provider_on('railtel') and feature_on('railtel_check') %}
       <a href="/railtel-check" class="{% if active == 'railtel_check' %}on{% endif %}">Railtel status check</a>
-      {% if is_admin %}
+      {% endif %}
+      {% if is_admin and feature_on('todo') %}
       <a href="/v2/todo" class="{% if active == 'todo' %}on{% endif %}">ToDo</a>
+      {% endif %}
+      {% if is_admin and feature_on('estimates') %}
       <a href="/estimates" class="{% if active == 'estimates' %}on{% endif %}">New customer estimate</a>
       {% endif %}
     </div>
     {% else %}
     <div class="nav-group">
       <div class="nav-group-label">Customers</div>
+      {% if provider_on('railtel') and feature_on('railtel_check') %}
       <a href="/railtel-check" class="{% if active == 'railtel_check' %}on{% endif %}">Railtel status check</a>
-      {% if can('packages') %}
+      {% endif %}
+      {% if can('packages') and feature_on('plans') %}
       <a href="/packages" class="{% if active == 'packages' %}on{% endif %}">Plans</a>
       {% endif %}
     </div>
@@ -101,23 +118,33 @@
       {% if can('bills') %}
       <a href="/bills" class="{% if active == 'bills' %}on{% endif %}">Bills</a>
       {% endif %}
-      {% if can('payments') %}
+      {% if feature_on('cash_collection') and (can('payments') or can('customers_view')) %}
       <a href="/v2/collect-cash" class="{% if active == 'collect_cash' %}on{% endif %}">Collect cash</a>
+      {% endif %}
+      {% if can('payments') %}
       <a href="/payments" class="{% if active == 'payments' %}on{% endif %}">
         Payments
         {% if nav.followups %}<span class="badge badge-warn">{{ nav.followups }}</span>{% endif %}
       </a>
+      {% if feature_on('customer_pay') %}
       <a href="/pay/admin" class="{% if active == 'pay_portal' %}on{% endif %}">
         Customer QR pay
         {% if nav.pay_portal_open %}<span class="badge badge-warn">{{ nav.pay_portal_open }}</span>{% endif %}
       </a>
+      {% endif %}
       {% endif %}
     </div>
     {% endif %}
     {% if can('portal_actions') or can('providers') or can('payments') or can('complaints') or can('agents') or can('inventory') %}
     <div class="nav-group">
       <div class="nav-group-label">Operations</div>
-      {% if can('portal_actions') %}
+      {% if is_admin and feature_on('wa_confirm') %}
+      <a href="/v2/wa-confirmations" class="{% if active == 'wa_confirm' %}on{% endif %}">
+        WhatsApp confirmation
+        {% if nav.wa_confirms %}<span class="badge badge-warn">{{ nav.wa_confirms }}</span>{% endif %}
+      </a>
+      {% endif %}
+      {% if can_portal or can_check %}
       <a href="/jobs" class="{% if active == 'jobs' %}on{% endif %}">
         Provider jobs
         {% if nav.jobs_running %}<span class="badge">{{ nav.jobs_running }} live</span>{% endif %}
@@ -126,29 +153,31 @@
         {% if nav.jobs_failed %}<span class="badge badge-bad">{{ nav.jobs_failed }}</span>{% endif %}
       </a>
       {% endif %}
-      {% if can('providers') and fixed_provider != 'hathway' %}
+      {% if can('providers') and feature_on('providers') and fixed_provider != 'hathway' %}
       <a href="/providers" class="{% if active == 'providers' %}on{% endif %}">Providers</a>
       {% endif %}
-      {% if is_admin %}
+      {% if is_admin and feature_on('field') %}
       <a href="/field" class="{% if active == 'field' %}on{% endif %}">Field agents</a>
       {% endif %}
-      {% if can('payments') or can('complaints') or can('agents') or can('customers_view') %}
+      {% if feature_on('settlements') and (can('payments') or can('complaints') or can('agents') or can('customers_view')) %}
       <a href="/settlements" class="{% if active == 'settlements' %}on{% endif %}">Settlements</a>
       {% endif %}
-      {% if can('inventory') %}
+      {% if can('inventory') and feature_on('inventory') %}
       <a href="/inventory" class="{% if active == 'inventory' %}on{% endif %}">Inventory</a>
       {% endif %}
-      {% if can('complaints') %}
+      {% if can('complaints') and feature_on('complaints') %}
       <a href="/complaints" class="{% if active == 'complaints' %}on{% endif %}">
         Complaints
         {% if nav.complaints_open %}<span class="badge badge-warn">{{ nav.complaints_open }}</span>{% endif %}
       </a>
+      {% endif %}
+      {% if feature_on('cable_lines') %}
       <a href="/lines" class="{% if active == 'lines' %}on{% endif %}">Cable lines</a>
-      {% if fixed_provider != 'railtel' %}
+      {% endif %}
+      {% if feature_on('hathway_network') and provider_on('hathway') and fixed_provider != 'railtel' %}
       <a href="/hathway-network" class="{% if active == 'hathway_network' %}on{% endif %}">Hathway network</a>
       {% endif %}
-      {% endif %}
-      {% if (request.state.agent or {}).get('role') == 'admin' %}
+      {% if (request.state.agent or {}).get('role') == 'admin' and provider_on('railtel') and feature_on('offline_ai') %}
       <a href="/offline" class="{% if active == 'offline' %}on{% endif %}">Offline AI analyzer</a>
       {% endif %}
     </div>
@@ -160,7 +189,7 @@
     </div>
     {% endif %}
     <div class="sidebar-foot">
-      {% if can('customers_edit') %}
+      {% if can('customers_edit') and feature_on('customers') %}
       <a class="btn btn-primary btn-block" href="/customers/new">+ New customer</a>
       {% endif %}
     </div>
@@ -169,13 +198,13 @@
   <div class="nav-scrim" aria-hidden="true"></div>
 
   <main class="content">
-    {% if railtel_portal_override == 'speedfirst' and can('providers') %}
+    {% if railtel_portal_override == 'speedfirst' and can('providers') and not (is_operator_instance is defined and is_operator_instance()) %}
     <div class="flash flash-warn">
       <div>
         Speedfirst login is on for wallet / sync / online.
         <form class="inline-form" method="post" action="/settings/railtel-portal-override" style="display:inline;margin-left:8px">
           <input type="hidden" name="next" value="{{ request.url.path }}">
-          <button type="submit" class="btn btn-small">Back to VK Digital</button>
+          <button type="submit" class="btn btn-small">Back to {{ brand_name() }}</button>
         </form>
       </div>
     </div>
@@ -202,7 +231,7 @@
     {% if whatsapp_auto_open and whatsapp_open_url %}
     <script>window.VK_WA_OPEN = {{ whatsapp_open_url|tojson }};</script>
     {% endif %}
-    {% if iptv_progress and can('portal_actions') %}
+    {% if iptv_progress and can_portal %}
     <div class="flash flash-warn">
       {% for j in iptv_progress %}
       <div>
@@ -214,7 +243,7 @@
       {% endfor %}
     </div>
     {% endif %}
-    {% if otp_jobs and can('portal_actions') %}
+    {% if otp_jobs and can_portal %}
     <div class="flash flash-warn otp-banner">
       {% for j in otp_jobs %}
       {% set want_phone = '10-digit' in (j.error or '') %}
@@ -246,6 +275,7 @@
 {% include "v2/_nav.html" %}
 {% endif %}
 <script src="/static/field.js?v=waapp1"></script>
+<script src="/static/list_filters.js?v=1"></script>
 {% block extra_js %}{% endblock %}
 <script>
 (function () {

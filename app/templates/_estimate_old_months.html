@@ -1,0 +1,356 @@
+<style>
+  .est-old { display: flex; flex-direction: column; gap: 12px; margin: 8px 0 10px; }
+  .est-old-card {
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+    background: var(--panel);
+  }
+  .est-old-card .form-grid { margin: 0; }
+  .est-old-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+  .est-old-card .est-term-only { display: none; }
+  .est-old-card.is-term .est-term-only { display: block; }
+  .est-merge {
+    display: flex; gap: 10px; align-items: flex-start;
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+    margin: 10px 0 4px; cursor: pointer;
+  }
+  .est-merge:has(input:checked) { border-color: #1d4ed8; background: #eff6ff; }
+</style>
+<p style="margin:18px 0 8px;font-weight:650">Old months / renewals</p>
+<div class="subtle" style="margin-bottom:8px">
+  Add a past monthly or term renewal. Pick Plan type, then the From date.
+  Monthly To is the month end. Term To follows the term length, and you can edit To.
+  Merge can still combine consecutive same-rate months into one row.
+</div>
+<div id="est-old-months" class="est-old"></div>
+<button type="button" class="btn" id="est-add-old">Add old month</button>
+<label class="est-merge">
+  <input type="checkbox" name="merge" value="1" id="est-merge-months" {% if estimate.merge_months %}checked{% endif %}>
+  <span>
+    <span class="est-bank-title">Merge months into one row</span>
+    <div class="subtle">Consecutive months with the same plan and amount become one line with (rate × months).</div>
+  </span>
+</label>
+<script type="application/json" id="est-old-default-plan">{{ estimate.plan_name|default('')|tojson }}</script>
+<script type="application/json" id="est-old-default-amount">{{ (estimate.this_month_amount or '')|tojson }}</script>
+<script type="application/json" id="est-old-default-kind">{{ estimate.plan_kind|default('monthly')|tojson }}</script>
+<script type="application/json" id="est-old-default-days">{{ (estimate.period_days or estimate.combo_period_days or 0)|tojson }}</script>
+<script type="application/json" id="est-old-connections">{{ estimate.connection_choices|default([])|tojson }}</script>
+<script type="application/json" id="est-old-initial">{{ old_month_rows|default([])|tojson }}</script>
+<script>
+(function () {
+  var box = document.getElementById("est-old-months");
+  if (!box) return;
+  function jsonEl(id, fallback) {
+    var el = document.getElementById(id);
+    if (!el) return fallback;
+    try { return JSON.parse(el.textContent || "null"); } catch (e) { return fallback; }
+  }
+  function defaultPlan() { return jsonEl("est-old-default-plan", "") || ""; }
+  function defaultKind() {
+    var checked = document.querySelector('input[name="ptype"]:checked');
+    if (checked && (checked.value === "term" || checked.value === "monthly")) return checked.value;
+    return jsonEl("est-old-default-kind", "monthly") || "monthly";
+  }
+  function defaultDays() { return parseInt(jsonEl("est-old-default-days", 0) || 0, 10) || 0; }
+  function connections() { return jsonEl("est-old-connections", []) || []; }
+  function defaultAmount() {
+    var raw = jsonEl("est-old-default-amount", "") || "";
+    return String(raw).replace(/[^\d]/g, "");
+  }
+  function field(labelText, input) {
+    var wrap = document.createElement("div");
+    wrap.className = "field";
+    var lab = document.createElement("label");
+    lab.innerHTML = labelText;
+    wrap.appendChild(lab);
+    wrap.appendChild(input);
+    return wrap;
+  }
+  function isoFromDate(d) {
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function monthEnd(isoMonth) {
+    if (!isoMonth) return "";
+    var parts = isoMonth.split("-");
+    var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10);
+    var last = new Date(y, m, 0).getDate();
+    return isoMonth.slice(0, 7) + "-" + String(last).padStart(2, "0");
+  }
+  function addDaysIso(iso, days) {
+    var n = parseInt(days, 10);
+    if (!iso || !n || n < 1) return "";
+    var parts = iso.split("-");
+    var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    if (isNaN(d.getTime())) return "";
+    d.setDate(d.getDate() + (n - 1));
+    return isoFromDate(d);
+  }
+  function addMonthsIso(iso, months) {
+    var n = parseInt(months, 10);
+    if (!iso || !n || n < 1) return "";
+    var parts = iso.split("-");
+    var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10) - 1, day = parseInt(parts[2], 10);
+    var target = m + n;
+    var last = new Date(y, target + 1, 0).getDate();
+    var d = new Date(y, target, Math.min(day, last));
+    if (isNaN(d.getTime())) return "";
+    d.setDate(d.getDate() - 1);
+    return isoFromDate(d);
+  }
+  function spanDays(fromIso, toIso) {
+    if (!fromIso || !toIso) return 0;
+    var a = fromIso.split("-"), b = toIso.split("-");
+    var start = new Date(parseInt(a[0], 10), parseInt(a[1], 10) - 1, parseInt(a[2], 10));
+    var end = new Date(parseInt(b[0], 10), parseInt(b[1], 10) - 1, parseInt(b[2], 10));
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
+    return Math.round((end - start) / 86400000) + 1;
+  }
+  function inferDuration(fromIso, toIso, planDays) {
+    var days = spanDays(fromIso, toIso);
+    if (planDays > 31 && days === planDays) return "plan";
+    if (fromIso && toIso) {
+      var months = [3, 6, 7, 10, 12];
+      for (var i = 0; i < months.length; i++) {
+        if (addMonthsIso(fromIso, months[i]) === toIso) return String(months[i]) + "m";
+      }
+    }
+    if (days > 31) return "custom";
+    return "";
+  }
+  function row(opts) {
+    opts = opts || {};
+    var wrap = document.createElement("div");
+    wrap.className = "est-old-card";
+    var grid = document.createElement("div");
+    grid.className = "form-grid";
+    var planDays = defaultDays();
+    var keepTo = !!(opts.to);
+
+    var month = document.createElement("input");
+    month.type = "month";
+    month.name = "omonth";
+    month.value = opts.month || "";
+
+    var kind = document.createElement("select");
+    kind.name = "okind";
+    [["monthly", "Monthly"], ["term", "Term plan"]].forEach(function (pair) {
+      var o = document.createElement("option");
+      o.value = pair[0];
+      o.textContent = pair[1];
+      if ((opts.kind || defaultKind()) === pair[0]) o.selected = true;
+      kind.appendChild(o);
+    });
+
+    var duration = document.createElement("select");
+    duration.name = "odur";
+    function fillDurationOptions() {
+      var current = duration.value || opts.duration || "";
+      duration.innerHTML = "";
+      var choices = [["", "Choose term length"]];
+      if (planDays > 31) choices.push(["plan", "Plan days (" + planDays + ")"]);
+      choices.push(["3m", "3 months"], ["6m", "6 months"], ["7m", "7 months"], ["10m", "10 months"], ["12m", "12 months"], ["custom", "Custom To date"]);
+      choices.forEach(function (pair) {
+        var o = document.createElement("option");
+        o.value = pair[0];
+        o.textContent = pair[1];
+        duration.appendChild(o);
+      });
+      if (current) duration.value = current;
+    }
+    fillDurationOptions();
+
+    var from = document.createElement("input");
+    from.type = "date";
+    from.name = "ofrom";
+    from.value = opts.from || "";
+
+    var to = document.createElement("input");
+    to.type = "date";
+    to.name = "oto";
+    to.value = opts.to || "";
+    to.title = "Calculated from From date";
+
+    var toLabel = document.createElement("span");
+
+    var plan = document.createElement("input");
+    plan.type = "text";
+    plan.name = "oplan";
+    plan.placeholder = "Plan / description";
+    plan.value = opts.plan || defaultPlan();
+    plan.autocomplete = "off";
+
+    var amount = document.createElement("input");
+    amount.type = "text";
+    amount.name = "oamt";
+    amount.placeholder = "₹";
+    amount.inputMode = "decimal";
+    amount.value = opts.amount || "";
+    amount.autocomplete = "off";
+
+    function currentPlanDays() {
+      if (conn && conn.selectedOptions && conn.selectedOptions[0]) {
+        var d = parseInt(conn.selectedOptions[0].getAttribute("data-days") || "0", 10);
+        if (d > 0) return d;
+      }
+      return planDays || 0;
+    }
+    function setTermUi() {
+      var isTerm = kind.value === "term";
+      wrap.classList.toggle("is-term", isTerm);
+      to.readOnly = !isTerm;
+      toLabel.innerHTML = isTerm
+        ? 'To date'
+        : 'To <span style="font-weight:400;color:var(--muted)">(auto)</span>';
+    }
+    function fillTo(force) {
+      if (!from.value) return;
+      if (kind.value === "monthly") {
+        var days = currentPlanDays();
+        if (!days || days <= 31) {
+          to.value = monthEnd(from.value.slice(0, 7));
+        } else {
+          to.value = addDaysIso(from.value, days) || to.value;
+        }
+        return;
+      }
+      if (keepTo && !force && to.value) return;
+      var dur = duration.value || "";
+      var computed = "";
+      if (dur === "plan") computed = addDaysIso(from.value, currentPlanDays());
+      else if (/^\d+m$/.test(dur)) computed = addMonthsIso(from.value, parseInt(dur, 10));
+      else if (dur === "custom") computed = to.value;
+      else if (currentPlanDays() > 31) computed = addDaysIso(from.value, currentPlanDays());
+      if (computed) to.value = computed;
+      else if (force || !keepTo) {
+        if ((to.value && spanDays(from.value, to.value) <= 31) || !to.value) to.value = "";
+      }
+    }
+    function syncMonthFromDates() {
+      if (from.value && from.value.length >= 7) month.value = from.value.slice(0, 7);
+    }
+
+    month.addEventListener("change", function () {
+      if (!month.value) return;
+      from.value = month.value + "-01";
+      keepTo = false;
+      fillTo(true);
+      syncMonthFromDates();
+    });
+    kind.addEventListener("change", function () {
+      setTermUi();
+      keepTo = false;
+      if (kind.value === "term" && !duration.value) {
+        duration.value = currentPlanDays() > 31 ? "plan" : "";
+      }
+      fillTo(true);
+    });
+    duration.addEventListener("change", function () {
+      keepTo = duration.value === "custom";
+      if (duration.value !== "custom") fillTo(true);
+      if (duration.value === "custom") to.focus();
+    });
+    from.addEventListener("change", function () {
+      keepTo = duration.value === "custom" && !!to.value;
+      fillTo(true);
+      syncMonthFromDates();
+    });
+    to.addEventListener("change", function () {
+      if (kind.value !== "term") return;
+      duration.value = inferDuration(from.value, to.value, currentPlanDays()) || "custom";
+      keepTo = true;
+      syncMonthFromDates();
+    });
+
+    var toField = field("", to);
+    toField.querySelector("label").appendChild(toLabel);
+    var durationField = field("Term length", duration);
+    durationField.classList.add("est-term-only");
+
+    grid.appendChild(field("Plan type", kind));
+    grid.appendChild(durationField);
+    grid.appendChild(field("From date", from));
+    grid.appendChild(toField);
+    grid.appendChild(field("Month", month));
+    grid.appendChild(field("Plan", plan));
+    grid.appendChild(field("Amount", amount));
+
+    var conn = null;
+    var conns = connections();
+    if (conns.length > 1) {
+      conn = document.createElement("select");
+      conn.name = "oconn";
+      var all = document.createElement("option");
+      all.value = "";
+      all.textContent = "Combo / all connections";
+      all.setAttribute("data-days", String(defaultDays() || ""));
+      conn.appendChild(all);
+      conns.forEach(function (item) {
+        var o = document.createElement("option");
+        o.value = String(item.id);
+        o.textContent = item.label;
+        if (item.period_from) o.setAttribute("data-from", item.period_from);
+        if (item.period_to) o.setAttribute("data-to", item.period_to);
+        if (item.validity_days) o.setAttribute("data-days", String(item.validity_days));
+        if (String(opts.conn || "") === String(item.id)) o.selected = true;
+        conn.appendChild(o);
+      });
+      conn.addEventListener("change", function () {
+        var opt = conn.selectedOptions[0];
+        if (!opt) return;
+        var pf = opt.getAttribute("data-from") || "";
+        var days = parseInt(opt.getAttribute("data-days") || "0", 10) || 0;
+        if (days) planDays = days;
+        fillDurationOptions();
+        if (pf) from.value = pf;
+        keepTo = false;
+        fillTo(true);
+        syncMonthFromDates();
+      });
+      grid.appendChild(field("Connection", conn));
+    } else {
+      var hidden = document.createElement("input");
+      hidden.type = "hidden";
+      hidden.name = "oconn";
+      hidden.value = "";
+      wrap.appendChild(hidden);
+    }
+
+    wrap.appendChild(grid);
+    var actions = document.createElement("div");
+    actions.className = "est-old-actions";
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn";
+    del.textContent = "Delete";
+    del.addEventListener("click", function () { wrap.remove(); });
+    actions.appendChild(del);
+    wrap.appendChild(actions);
+    box.appendChild(wrap);
+    if (!duration.value && opts.from && opts.to) {
+      duration.value = inferDuration(opts.from, opts.to, currentPlanDays());
+    }
+    setTermUi();
+    if (kind.value === "term" && !duration.value && currentPlanDays() > 31) {
+      duration.value = "plan";
+    }
+    if (from.value) fillTo(false);
+    if (opts.focus !== false) from.focus();
+  }
+  document.getElementById("est-add-old").addEventListener("click", function () {
+    row({ plan: defaultPlan(), amount: defaultAmount(), kind: defaultKind() });
+  });
+  var initial = jsonEl("est-old-initial", []) || [];
+  (initial || []).forEach(function (item) {
+    row({
+      month: item.month || "",
+      plan: item.plan || defaultPlan(),
+      amount: item.amount || "",
+      kind: item.kind || defaultKind(),
+      from: item.from || "",
+      to: item.to || "",
+      conn: item.conn || "",
+      focus: false
+    });
+  });
+})();
+</script>

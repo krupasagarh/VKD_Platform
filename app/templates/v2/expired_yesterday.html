@@ -1,7 +1,7 @@
 {% extends "v2/base.html" %}
 {% from "v2/_expired_yesterday_card.html" import expired_yesterday_card %}
 {% set active = "expiring" %}
-{% block title %}Expired yesterday · VK Digital{% endblock %}
+{% block title %}Expired yesterday · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">

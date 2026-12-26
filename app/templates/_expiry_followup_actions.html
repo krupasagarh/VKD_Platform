@@ -17,7 +17,7 @@
   {% if can('payments') %}
   <a class="v2-action v2-action-collect" href="/customers/{{ cid }}?connection_id={{ item.id }}#collect" title="Collect payment and renew">Collect</a>
   {% endif %}
-  {% if can('portal_actions') %}
+  {% if can('portal_actions') and feature_on('portal') %}
   {{ later_menu(item.id, "/customers/" ~ cid, btn_class="v2-action v2-action-later") }}
   {% endif %}
   {% if can('customer_whatsapp') and (wa_expired or wa_tonight or wa_paid) %}

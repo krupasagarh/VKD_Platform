@@ -1,9 +1,7 @@
 <style>
   .est-extras { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 10px; }
-  .est-extra-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .est-extra-row input[name="xname"] { flex: 1 1 140px; min-width: 120px; }
-  .est-extra-row input[name="xdesc"] { flex: 2 1 180px; min-width: 140px; }
-  .est-extra-row input[name="xamt"] { width: 110px; flex: 0 0 110px; }
+  .est-extra-row { display: grid; grid-template-columns: 1.1fr 1.6fr 110px auto; gap: 8px; align-items: end; }
+  @media (max-width: 720px) { .est-extra-row { grid-template-columns: 1fr; } }
   .est-suggest { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
   .est-suggest button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
 </style>
@@ -25,16 +23,19 @@
     var wrap = document.createElement("div");
     wrap.className = "est-extra-row";
     var n = document.createElement("input");
+    n.type = "text";
     n.name = "xname";
     n.placeholder = "Particulars";
     n.value = name || "";
     n.autocomplete = "off";
     var d = document.createElement("input");
+    d.type = "text";
     d.name = "xdesc";
     d.placeholder = "Description";
     d.value = desc || "";
     d.autocomplete = "off";
     var a = document.createElement("input");
+    a.type = "text";
     a.name = "xamt";
     a.placeholder = "₹";
     a.inputMode = "decimal";

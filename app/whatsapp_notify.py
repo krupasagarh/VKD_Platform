@@ -11,9 +11,12 @@ from .money import now_iso
 from .messaging import (
     complaint_fixed_whatsapp_text,
     complaint_technician_assigned_whatsapp_text,
+    complaint_customer_id,
+    complaint_customers_block,
     complaint_whatsapp_text,
     expired_whatsapp_text,
     normalize_wa_phone,
+    payment_and_renewed_whatsapp_text,
     payment_received_whatsapp_text,
     renewed_whatsapp_text,
     simple_customer_text,
@@ -26,6 +29,7 @@ log = logging.getLogger("vk_platform.whatsapp")
 # Office auto-send kinds a staff member can trigger from a button ("Send now").
 SEND_NOW_KINDS = {
     "payment": "Payment received",
+    "payment_and_renewed": "Payment received and renewed",
     "renewed": "Renewed",
     "expired": "Renewal reminder",
     "tonight": "Expiring tonight",
@@ -102,37 +106,179 @@ def _requested_by_is_admin(conn, requested_by: str) -> bool:
     return bool(row and row["active"] and (row["role"] or "") == "admin")
 
 
+def _job_notify_fields(conn, job: dict) -> dict:
+    """Fill WhatsApp routing fields from the job row when the caller omitted them."""
+    fresh = dict(job)
+    job_id = job.get("id")
+    if not job_id:
+        return fresh
+    row = conn.execute(
+        "SELECT payment_id, wa_mode, requested_by, collect_later, customer_id, "
+        "connection_id, provider, action, status FROM upstream_jobs WHERE id = ?",
+        (int(job_id),),
+    ).fetchone()
+    if row is None:
+        return fresh
+    if fresh.get("payment_id") in (None, "", 0):
+        fresh["payment_id"] = row["payment_id"]
+    if not (fresh.get("wa_mode") or "").strip():
+        fresh["wa_mode"] = row["wa_mode"] or ""
+    if not (fresh.get("requested_by") or "").strip():
+        fresh["requested_by"] = row["requested_by"] or ""
+    if fresh.get("customer_id") in (None, "", 0):
+        fresh["customer_id"] = row["customer_id"]
+    if fresh.get("connection_id") in (None, "", 0):
+        fresh["connection_id"] = row["connection_id"]
+    if not (fresh.get("provider") or "").strip():
+        fresh["provider"] = row["provider"] or ""
+    if not (fresh.get("action") or "").strip():
+        fresh["action"] = row["action"] or ""
+    if not (fresh.get("status") or "").strip():
+        fresh["status"] = row["status"] or ""
+    if "collect_later" not in fresh or fresh.get("collect_later") in (None, ""):
+        fresh["collect_later"] = bool(row["collect_later"])
+    return fresh
+
+
 def hold_admin_renewed_confirm(job: dict) -> bool:
     """Park a successful admin renew for the WhatsApp Confirmation list.
 
     Returns True when the laptop must not auto-send.
     """
-    customer_id = job.get("customer_id")
-    if not customer_id:
-        return False
-    requested_by = (job.get("requested_by") or "").strip()
     try:
         with transaction() as conn:
+            job = _job_notify_fields(conn, job)
+            customer_id = job.get("customer_id")
+            if not customer_id:
+                return False
+            wa_mode = (job.get("wa_mode") or "").strip().lower()
+            if wa_mode in {"off", "none", "0"}:
+                return True
+            if wa_mode in {"office", "laptop", "auto"}:
+                return False
+            requested_by = (job.get("requested_by") or "").strip()
             if not _requested_by_is_admin(conn, requested_by):
                 return False
+            payment_id = job.get("payment_id")
+            if payment_id:
+                already = conn.execute(
+                    "SELECT q.id FROM wa_confirm_queue q "
+                    "JOIN upstream_jobs j ON j.id = q.job_id "
+                    "WHERE j.payment_id = ? AND q.status = 'pending' LIMIT 1",
+                    (int(payment_id),),
+                ).fetchone()
+                if already:
+                    return True
+            if job.get("payment_failed"):
+                kind = "payment"
+            elif payment_id:
+                kind = "payment_and_renewed"
+            else:
+                kind = "renewed"
             conn.execute(
                 "INSERT OR IGNORE INTO wa_confirm_queue("
-                "customer_id, connection_id, job_id, kind, provider, collect_later, "
-                "requested_by, status, created_at) VALUES(?,?,?,?,?,?,?,'pending',?)",
+                "customer_id, connection_id, job_id, payment_id, kind, provider, collect_later, "
+                "requested_by, status, created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
                 (
                     int(customer_id),
                     int(job["connection_id"]) if job.get("connection_id") else None,
                     int(job["id"]) if job.get("id") else None,
-                    "renewed",
+                    int(payment_id) if payment_id else None,
+                    kind,
                     (job.get("provider") or ""),
                     1 if job.get("collect_later") else 0,
                     requested_by,
                     now_iso(),
                 ),
             )
-        return True
+            return True
     except Exception:  # noqa: BLE001
         log.exception("Could not hold renewed WhatsApp for job %s", job.get("id"))
+        return False
+
+
+def hold_admin_payment_confirm(
+    *,
+    customer_id: int,
+    payment_id: int,
+    requested_by: str,
+    connection_id: int | None = None,
+    provider: str | None = None,
+) -> bool:
+    """Park a collected payment for manual WhatsApp confirmation. No Chrome popup."""
+    if not customer_id or not payment_id:
+        return False
+    try:
+        with transaction() as conn:
+            if not _requested_by_is_admin(conn, requested_by):
+                return False
+            already = conn.execute(
+                "SELECT id FROM wa_confirm_queue WHERE payment_id = ? AND status = 'pending' LIMIT 1",
+                (int(payment_id),),
+            ).fetchone()
+            if already:
+                return True
+            conn.execute(
+                "INSERT INTO wa_confirm_queue("
+                "customer_id, connection_id, job_id, payment_id, kind, provider, collect_later, "
+                "requested_by, status, created_at) VALUES(?,?,NULL,?, 'payment', ?, 0, ?, 'pending', ?)",
+                (
+                    int(customer_id),
+                    int(connection_id) if connection_id else None,
+                    int(payment_id),
+                    (provider or ""),
+                    (requested_by or "").strip(),
+                    now_iso(),
+                ),
+            )
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("Could not hold payment WhatsApp for payment %s", payment_id)
+        return False
+
+
+def upgrade_pending_payment_confirm(job: dict) -> bool:
+    """If a collection is still waiting to be sent, fold a successful renew into it.
+
+    Collect and Renew done one after the other then becomes one combined message.
+    Returns True when the renew must not create a separate renewal confirmation.
+    """
+    customer_id = job.get("customer_id")
+    if not customer_id or job.get("collect_later"):
+        return False
+    requested_by = (job.get("requested_by") or "").strip()
+    try:
+        with transaction() as conn:
+            if not _requested_by_is_admin(conn, requested_by):
+                return False
+            pending = conn.execute(
+                "SELECT id, payment_id FROM wa_confirm_queue "
+                "WHERE customer_id = ? AND status = 'pending' AND kind = 'payment' "
+                "ORDER BY id DESC LIMIT 1",
+                (int(customer_id),),
+            ).fetchone()
+            if pending is None:
+                return False
+            conn.execute(
+                "UPDATE wa_confirm_queue SET kind = 'payment_and_renewed', "
+                "job_id = COALESCE(job_id, ?), connection_id = COALESCE(connection_id, ?), "
+                "provider = CASE WHEN ifnull(provider, '') = '' THEN ? ELSE provider END "
+                "WHERE id = ? AND status = 'pending'",
+                (
+                    int(job["id"]) if job.get("id") else None,
+                    int(job["connection_id"]) if job.get("connection_id") else None,
+                    job.get("provider") or "",
+                    int(pending["id"]),
+                ),
+            )
+            if pending["payment_id"] and job.get("id"):
+                conn.execute(
+                    "UPDATE upstream_jobs SET payment_id = COALESCE(payment_id, ?) WHERE id = ?",
+                    (int(pending["payment_id"]), int(job["id"])),
+                )
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("Could not combine payment confirmation for job %s", job.get("id"))
         return False
 
 
@@ -151,24 +297,38 @@ def list_pending_wa_confirms(conn, *, limit: int = 200) -> list:
             "q.collect_later, q.requested_by, q.created_at, "
             "c.name AS customer_name, c.phone, "
             "cn.upstream_id, "
+            "COALESCE(j.payment_id, q.payment_id) AS payment_id, pay.amount_paise, "
             "COALESCE(NULLIF(cn.upstream_plan_name, ''), p.name, '') AS package_name "
             "FROM wa_confirm_queue q "
             "JOIN customers c ON c.id = q.customer_id "
             "LEFT JOIN connections cn ON cn.id = q.connection_id "
             "LEFT JOIN packages p ON p.id = cn.package_id "
+            "LEFT JOIN upstream_jobs j ON j.id = q.job_id "
+            "LEFT JOIN payments pay ON pay.id = COALESCE(j.payment_id, q.payment_id) "
             "WHERE q.status = 'pending' ORDER BY q.id DESC LIMIT ?",
             (int(limit),),
         ).fetchall()
     ]
 
 
+def pending_wa_confirm_id_for_job(conn, job_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT id FROM wa_confirm_queue WHERE job_id = ? AND status = 'pending' "
+        "ORDER BY id DESC LIMIT 1",
+        (int(job_id),),
+    ).fetchone()
+    return int(row["id"]) if row else None
+
+
 def get_pending_wa_confirm(conn, item_id: int):
     row = conn.execute(
         "SELECT q.*, c.name AS customer_name, c.phone, "
-        "cn.upstream_id "
+        "cn.upstream_id, COALESCE(j.payment_id, q.payment_id) AS payment_id, pay.amount_paise "
         "FROM wa_confirm_queue q "
         "JOIN customers c ON c.id = q.customer_id "
         "LEFT JOIN connections cn ON cn.id = q.connection_id "
+        "LEFT JOIN upstream_jobs j ON j.id = q.job_id "
+        "LEFT JOIN payments pay ON pay.id = COALESCE(j.payment_id, q.payment_id) "
         "WHERE q.id = ? AND q.status = 'pending'",
         (int(item_id),),
     ).fetchone()
@@ -340,6 +500,13 @@ def send_now(
         return _send_renewed(
             customer_id=customer_id, provider=provider, connection_id=connection_id
         )
+    if kind == "payment_and_renewed":
+        return _send_payment_and_renewed(
+            customer_id=customer_id,
+            provider=provider,
+            connection_id=connection_id,
+            amount_paise=amount_paise,
+        )
     if kind == "payment":
         return _send_payment(
             customer_id=customer_id,
@@ -445,6 +612,8 @@ def _deliver(
         last10 = str(result.get("phone") or "")[-10:]
         if kind == "renewed":
             note = f"Renewed WhatsApp sent to {last10}"
+        elif kind == "payment_and_renewed":
+            note = f"Payment and renewal WhatsApp sent to {last10}"
         elif kind == "payment":
             note = f"Payment WhatsApp sent to {last10}"
         elif kind == "expired":
@@ -476,6 +645,43 @@ def _deliver(
     return result
 
 
+def _send_payment_and_renewed(
+    *,
+    customer_id: int,
+    provider: str | None,
+    connection_id: int | None,
+    amount_paise: int | None = None,
+) -> dict:
+    cust = _customer_row(customer_id)
+    if cust is None:
+        return {"ok": False, "error": "Customer not found."}
+    provider = provider or _connection_provider(connection_id)
+    providers_csv = None if provider else _customer_providers_csv(customer_id)
+    if amount_paise is None:
+        with connection() as conn:
+            last = conn.execute(
+                "SELECT amount_paise FROM payments "
+                "WHERE customer_id = ? AND lower(coalesce(mode, '')) != 'adjustment' "
+                "ORDER BY id DESC LIMIT 1",
+                (customer_id,),
+            ).fetchone()
+            if last is not None:
+                amount_paise = int(last["amount_paise"] or 0)
+    text = payment_and_renewed_whatsapp_text(
+        cust["name"],
+        provider,
+        providers_csv=providers_csv,
+        amount_paise=amount_paise,
+    )
+    return _deliver(
+        customer_id=customer_id,
+        connection_id=connection_id,
+        phone=cust["phone"],
+        text=text,
+        kind="payment_and_renewed",
+    )
+
+
 def _send_renewed(
     *,
     customer_id: int,
@@ -487,7 +693,12 @@ def _send_renewed(
         return {"ok": False, "error": "Customer not found."}
     provider = provider or _connection_provider(connection_id)
     providers_csv = None if provider else _customer_providers_csv(customer_id)
-    text = renewed_whatsapp_text(cust["name"], provider, providers_csv=providers_csv)
+    text = renewed_whatsapp_text(
+        cust["name"],
+        provider,
+        providers_csv=providers_csv,
+        connection_id=connection_id,
+    )
     return _deliver(
         customer_id=customer_id,
         connection_id=connection_id,
@@ -606,7 +817,8 @@ def _complaint_customers(complaint_id: int) -> list[dict]:
         "id": int(row["customer_id"]),
         "name": row["customer_name"] or "",
         "phone": row["customer_phone"] or "",
-        "upstream_id": "",
+        "code": row["customer_code"] or "",
+        "upstream_id": _customer_service_id(int(row["customer_id"])),
     }]
 
 
@@ -701,13 +913,11 @@ def _complaint_context(
     fixed_at = (row["resolved_at"] or now_iso()) if event_key == "fixed" else None
     tagged = _complaint_customers(complaint_id)
     details = (row["details"] or "").strip()
-    if len(tagged) > 1:
-        names = ", ".join(
-            (f"{t['name']} ({t['upstream_id']})" if t.get("upstream_id") else (t["name"] or "—"))
-            for t in tagged
-        )
-        extra = f"{len(tagged)} customers: {names}"
-        details = "\n".join(x for x in (details, extra) if x)
+    customer_block = complaint_customers_block(
+        tagged,
+        complaint_title=row["title"],
+        raised_at=raised_at,
+    )
     group_name = row["customer_name"] if len(tagged) <= 1 else f"{len(tagged)} customers"
     group_phone = row["customer_phone"] if len(tagged) <= 1 else ""
     group_address = row["customer_address"] if len(tagged) <= 1 else ""
@@ -721,6 +931,7 @@ def _complaint_context(
         customer_phone=group_phone,
         address=group_address,
         details=details,
+        customer_block=customer_block,
         assigned_to=assigned_to,
         created_by=row["created_by"],
         actor=actor,
@@ -742,6 +953,7 @@ def _complaint_context(
             customer_phone=group_phone,
             address=group_address,
             details=details,
+            customer_block=customer_block,
             assigned_to=assigned_to,
             created_by=row["created_by"],
             actor=actor,
@@ -809,6 +1021,7 @@ def complaint_whatsapp_actions(
     note: str | None = None,
     resolution: str | None = None,
     assigned_agent_id: int | None = None,
+    allow_customer_fixed: bool = True,
 ) -> dict:
     """Build wa.me links for phone browser + metadata for optional office auto-send."""
     ctx = _complaint_context(
@@ -825,7 +1038,8 @@ def complaint_whatsapp_actions(
     row = ctx["row"]
     links: list[dict] = []
     tagged = ctx.get("tagged") or []
-    if settings.complaint_whatsapp_notify_customer:
+    fixed_event = (ctx.get("event") or "") == "fixed" or (row["status"] or "") == "fixed"
+    if settings.complaint_whatsapp_notify_customer and (allow_customer_fixed or not fixed_event):
         for i, cust in enumerate(tagged or [{
             "id": int(row["customer_id"]),
             "name": row["customer_name"],
@@ -834,12 +1048,15 @@ def complaint_whatsapp_actions(
             text = _customer_complaint_text(ctx, cust)
             url = whatsapp_text_url(cust.get("phone"), text) if text else None
             if url:
+                cid = complaint_customer_id(cust)
+                hint = " · ".join(x for x in (cid, cust.get("phone") or "") if x)
                 links.append(
                     {
                         "key": f"customer-{cust.get('id') or i}",
                         "label": f"Customer ({cust.get('name') or 'customer'})",
-                        "hint": cust.get("phone") or "",
+                        "hint": hint,
                         "url": url,
+                        "customer_id": cust.get("id"),
                     }
                 )
     if (
@@ -902,12 +1119,14 @@ def complaint_whatsapp_links_for_ui(
     *,
     assigned_agent_id: int | None = None,
     event: str | None = None,
+    allow_customer_fixed: bool = True,
 ) -> list[dict]:
     """wa.me links for templates — same pattern as payment WhatsApp buttons."""
     data = complaint_whatsapp_actions(
         complaint_id,
         event=event,
         assigned_agent_id=assigned_agent_id,
+        allow_customer_fixed=allow_customer_fixed,
     )
     if not data.get("ok"):
         return []

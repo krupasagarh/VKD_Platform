@@ -19,7 +19,7 @@
         {{ provider_labels.get(provider, provider) }}
         {% if item.upstream_id %}
         · <span class="mono">{{ item.upstream_id }}</span>
-        {{ check_status_btn(item.id, next_url, compact=true, allow=can('portal_actions')) }}
+        {{ check_status_btn(item.id, next_url, compact=true, allow=can('portal_actions') and feature_on('connection_check')) }}
         {% endif %}
       </div>
     </div>

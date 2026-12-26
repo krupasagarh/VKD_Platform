@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% set active = "settings" %}
+{% block title %}Providers · {{ brand_name() }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Providers</h1>
+    <div class="subtle">
+      {% if is_operator_instance is defined and is_operator_instance() %}
+      These are the dealer portals chosen for this network.
+      {% else %}
+      Turn on the dealer portals this operator uses. The same GTPL, Hathway, and Railwire modules
+      can be switched on for any operator who has that provider.
+      A switched-off provider stays on existing customer records. Its menus and portal jobs stop.
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% include "_settings_tabs.html" %}
+
+<form method="post" action="/settings/providers" class="card">
+  <details class="fold-list" data-fold-count data-fold-name="provider">
+    <summary>
+      <span>Providers</span>
+      <span class="fold-meta" data-fold-count-label></span>
+    </summary>
+    <div class="fold-body">
+      <div class="provider-modules">
+        {% for module in modules %}
+        <label class="provider-module">
+          <input type="checkbox" name="provider" value="{{ module.key }}"
+                 {% if module.key in enabled %}checked{% endif %}>
+          <span>
+            <strong>{{ module.label }}</strong>
+            <span class="subtle">{{ module.summary }}</span>
+            {% if module.key in present %}
+            <span class="badge">{{ 'in use' if module.key in enabled else 'records kept' }}</span>
+            {% endif %}
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+  </details>
+  <div style="margin-top:14px">
+    <button class="btn btn-primary" type="submit">Save providers</button>
+    <a class="btn" href="/providers">Open dealer accounts</a>
+  </div>
+</form>
+{% endblock %}
+
+{% block extra_js %}
+<script src="/static/fold_count.js?v=1"></script>
+{% endblock %}

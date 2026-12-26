@@ -117,7 +117,7 @@ def rate_submit(
                 done=False,
                 staff_blocked=True,
                 staff_name=staff.get("name") or "",
-                flash="Staff cannot rate. Send the WhatsApp to the customer — they tap the link.",
+                flash="Staff cannot rate. The customer opens the WhatsApp and taps the stars.",
                 flash_level="err",
             )
         if not _mobile_matches(row, mobile_pin):

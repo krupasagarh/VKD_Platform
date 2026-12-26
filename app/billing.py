@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import date, timedelta
+from itertools import combinations
 
 from .config import settings
 from .money import (
@@ -316,24 +317,46 @@ def quoted_charge(
     }
 
 
-PLAN_BUNDLES = (
-    ("internet", "Railtel / broadband"),
-    ("hathway", "Hathway cable TV"),
-    ("iptv", "ANT IPTV"),
-    ("ott", "SmartPlay OTT"),
-    ("internet_hathway", "Railtel + Hathway"),
-    ("internet_iptv", "Railtel + ANT IPTV"),
-    ("internet_ott", "Railtel + OTT"),
-    ("hathway_iptv", "Hathway + ANT IPTV"),
-    ("hathway_ott", "Hathway + OTT"),
-    ("iptv_ott", "ANT IPTV + OTT"),
-    ("internet_iptv_ott", "Railtel + IPTV + OTT"),
-    ("internet_hathway_iptv", "Railtel + Hathway + IPTV"),
-    ("internet_hathway_ott", "Railtel + Hathway + OTT"),
-    ("all_four", "Railtel + Hathway + IPTV + OTT"),
+# provider, bundle key part, single-service label, name used inside a combination
+_BUNDLE_SPECS = (
+    ("railtel", "internet", "Railtel / broadband", "Railtel"),
+    ("hathway", "hathway", "Hathway cable TV", "Hathway"),
+    ("gtpl", "gtpl", "GTPL cable TV", "GTPL"),
+    ("iptv", "iptv", "ANT IPTV", "IPTV"),
+    ("ott", "ott", "SmartPlay OTT", "OTT"),
 )
+_BUNDLE_PART_PROVIDER = {part: provider for provider, part, _single, _combo in _BUNDLE_SPECS}
+
+
+def _bundle_key(parts: tuple) -> str:
+    providers = {part[0] for part in parts}
+    if providers == {"railtel", "hathway", "iptv", "ott"}:
+        return "all_four"
+    return "_".join(part[1] for part in parts)
+
+
+def _bundle_label(parts: tuple) -> str:
+    if len(parts) == 1:
+        return parts[0][2]
+    names = []
+    for provider, _key, _single, combo in parts:
+        if provider == "iptv" and len(parts) == 2:
+            names.append("ANT IPTV")
+        else:
+            names.append(combo)
+    return " + ".join(names)
+
+
+def _all_plan_bundles() -> tuple[tuple[str, str], ...]:
+    items: list[tuple[str, str]] = []
+    for size in range(1, len(_BUNDLE_SPECS) + 1):
+        for combo in combinations(_BUNDLE_SPECS, size):
+            items.append((_bundle_key(combo), _bundle_label(combo)))
+    return tuple(items)
+
+
+PLAN_BUNDLES = _all_plan_bundles()
 BUNDLE_LABELS = dict(PLAN_BUNDLES)
-_BUNDLE_PART_PROVIDER = {"internet": "railtel", "hathway": "hathway", "iptv": "iptv", "ott": "ott"}
 
 
 def bundle_providers(bundle: str) -> set[str] | None:
@@ -342,8 +365,42 @@ def bundle_providers(bundle: str) -> set[str] | None:
     if key not in BUNDLE_LABELS:
         return None
     if key == "all_four":
-        return set(_BUNDLE_PART_PROVIDER.values())
+        return {"railtel", "hathway", "iptv", "ott"}
     return {_BUNDLE_PART_PROVIDER[part] for part in key.split("_") if part in _BUNDLE_PART_PROVIDER}
+
+
+def plan_bundles_for(providers) -> tuple[tuple[str, str], ...]:
+    """Household service combinations that use only the opted providers."""
+    enabled = {(provider or "").strip().lower() for provider in providers or ()}
+    offered = []
+    for key, label in PLAN_BUNDLES:
+        covered = bundle_providers(key) or set()
+        if covered and covered <= enabled:
+            offered.append((key, label))
+    return tuple(offered)
+
+
+def plan_example_for(providers) -> str:
+    """Short example built from the first opted services."""
+    enabled = [(provider or "").strip().lower() for provider in providers or ()]
+    names = []
+    short = {
+        "railtel": "Railtel",
+        "hathway": "Hathway",
+        "gtpl": "GTPL",
+        "iptv": "ANT IPTV",
+        "ott": "OTT",
+    }
+    for provider, _part, _single, _combo in _BUNDLE_SPECS:
+        if provider in enabled:
+            names.append(short[provider])
+        if len(names) == 2:
+            break
+    if not names:
+        return "Railtel"
+    if len(names) == 1:
+        return names[0]
+    return " + ".join(names)
 
 
 def custom_plan_covers(plan: dict | None, provider: str) -> bool:
@@ -410,6 +467,72 @@ def covering_custom_plan_bill(conn: sqlite3.Connection, customer_id: int):
         return None
 
 
+def combo_covered_connections(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    plan: dict | None,
+) -> list:
+    """Active household lines covered by the saved combo / custom plan."""
+    if not plan or int(plan.get("amount_paise") or 0) <= 0:
+        return []
+    rows = conn.execute(
+        "SELECT id, provider, upstream_id, status, expiry_date, subscription_expiry, "
+        "free_reason FROM connections WHERE customer_id = ? "
+        "AND status IN ('active', 'suspended', 'inactive') "
+        "ORDER BY id",
+        (customer_id,),
+    ).fetchall()
+    out = []
+    for row in rows:
+        if free_reason_of(row):
+            continue
+        if not custom_plan_covers(plan, _row_get(row, "provider")):
+            continue
+        out.append(row)
+    return out
+
+
+def _connection_paid_through_date(conn_row) -> date | None:
+    # Term Railtel lines use subscription_expiry when present.
+    sub = parse_date(_row_get(conn_row, "subscription_expiry") or "")
+    exp = parse_date(_row_get(conn_row, "expiry_date") or "")
+    if sub is not None and sub.year >= 2000:
+        return sub
+    return exp
+
+
+def combo_peers_still_due(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    plan: dict | None,
+    *,
+    renewing_connection_id: int,
+    new_expiry: date,
+) -> list:
+    """Other combo lines that have not yet been renewed into this cycle.
+
+    A peer is treated as caught up when it is already paid through roughly the
+    same cycle as this renew, or paid far ahead. Otherwise it still needs renew
+    before the household combo amount should be billed.
+    """
+    peers = []
+    cycle_floor = add_days(new_expiry, -7)
+    ahead_floor = add_days(today(), 20)
+    for row in combo_covered_connections(conn, customer_id, plan):
+        if int(row["id"]) == int(renewing_connection_id):
+            continue
+        through = _connection_paid_through_date(row)
+        if through is None:
+            peers.append(row)
+            continue
+        if through >= cycle_floor:
+            continue
+        if through >= ahead_floor:
+            continue
+        peers.append(row)
+    return peers
+
+
 def ensure_custom_plan_bill(
     conn: sqlite3.Connection,
     customer_id: int,
@@ -417,10 +540,31 @@ def ensure_custom_plan_bill(
     connection_id: int | None = None,
     collect_later: bool = False,
 ) -> int | None:
-    """Create (or reuse) the household custom-plan bill."""
+    """Reuse the open household custom-plan bill. Do not mint a new cycle on collect.
+
+    A payment recorded while nothing is due stays as credit (advance) and is
+    applied when the renewal bill is created.
+    """
     plan = customer_custom_plan(conn, customer_id)
     if plan is None or plan["amount_paise"] <= 0:
         return None
+    from .hathway_billing import uses_scheduled_hathway_billing
+
+    if uses_scheduled_hathway_billing(conn, customer_id):
+        # Hathway charges come from the scheduled bill, not a collect-time mint.
+        skip_mint = False
+        if connection_id:
+            cn = conn.execute(
+                "SELECT provider FROM connections WHERE id = ?", (connection_id,)
+            ).fetchone()
+            skip_mint = cn is None or (cn["provider"] or "").lower() == "hathway"
+        else:
+            skip_mint = custom_plan_covers(plan, "hathway") and bundle_providers(
+                plan.get("bundle") or ""
+            ) in (None, {"hathway"})
+        if skip_mint:
+            existing = covering_custom_plan_bill(conn, customer_id)
+            return int(existing["id"]) if existing is not None else None
     if connection_id:
         cn = conn.execute(
             "SELECT provider FROM connections WHERE id = ?", (connection_id,)
@@ -430,29 +574,7 @@ def ensure_custom_plan_bill(
     existing = covering_custom_plan_bill(conn, customer_id)
     if existing is not None:
         return int(existing["id"])
-    # Paying down money already owed must not mint another plan bill —
-    # that left net due unchanged after a full collection.
-    due = int(customer_ledger(conn, customer_id)["net_due_paise"])
-    if due > 0:
-        return None
-    start = today()
-    end = add_days(start, plan["validity_days"] - 1) if plan["validity_days"] > 0 else None
-    return create_bill(
-        conn,
-        customer_id=customer_id,
-        connection_id=connection_id,
-        package_id=None,
-        package_name=plan["name"],
-        amount_paise=plan["amount_paise"],
-        period_start=start,
-        period_end=end,
-        source="custom_plan",
-        gst_percentage=0,
-        notes=plan["details"] or None,
-        collect_later=collect_later,
-        followup_kind="renew" if collect_later else "",
-        amount_exclusive=False,
-    )
+    return None
 
 
 def customer_collect_paise(
@@ -614,29 +736,11 @@ def set_customer_custom_plan(
     )
 
 
-def _bundle_from_provider_flags(
-    has_railtel: bool,
-    has_hathway: bool,
-    has_iptv: bool,
-    has_ott: bool,
-) -> str:
-    key = (has_railtel, has_hathway, has_iptv, has_ott)
-    return {
-        (True, False, False, False): "internet",
-        (False, True, False, False): "hathway",
-        (False, False, True, False): "iptv",
-        (False, False, False, True): "ott",
-        (True, True, False, False): "internet_hathway",
-        (True, False, True, False): "internet_iptv",
-        (True, False, False, True): "internet_ott",
-        (False, True, True, False): "hathway_iptv",
-        (False, True, False, True): "hathway_ott",
-        (False, False, True, True): "iptv_ott",
-        (True, False, True, True): "internet_iptv_ott",
-        (True, True, True, False): "internet_hathway_iptv",
-        (True, True, False, True): "internet_hathway_ott",
-        (True, True, True, True): "all_four",
-    }.get(key, "internet")
+def _bundle_key_for_providers(providers: set[str]) -> str:
+    chosen = tuple(spec for spec in _BUNDLE_SPECS if spec[0] in providers)
+    if not chosen:
+        return "internet"
+    return _bundle_key(chosen)
 
 
 def infer_plan_bundle(connections, plan: dict | None) -> str:
@@ -648,13 +752,20 @@ def infer_plan_bundle(connections, plan: dict | None) -> str:
     providers = set()
     for row in connections or []:
         providers.add((_row_get(row, "provider") or "").strip().lower())
-    has_railtel = "railtel" in providers or "railtel" in text or "broadband" in text
-    has_hathway = "hathway" in providers or "hathway" in text or "cable" in text or "stb" in text
-    has_iptv = "iptv" in providers or "iptv" in text or "ant" in text
-    has_ott = "ott" in providers or "smartplay" in text or " ott" in f" {text}"
-    if not providers and not text.strip():
+    found = set()
+    if "railtel" in providers or "railtel" in text or "broadband" in text:
+        found.add("railtel")
+    if "hathway" in providers or "hathway" in text or "cable" in text or "stb" in text:
+        found.add("hathway")
+    if "gtpl" in providers or "gtpl" in text:
+        found.add("gtpl")
+    if "iptv" in providers or "iptv" in text or "ant" in text:
+        found.add("iptv")
+    if "ott" in providers or "smartplay" in text or " ott" in f" {text}":
+        found.add("ott")
+    if not found:
         return "internet"
-    return _bundle_from_provider_flags(has_railtel, has_hathway, has_iptv, has_ott)
+    return _bundle_key_for_providers(found)
 
 
 _TERM_PLAN_MARKERS = (" x3", " x6", " x10", " x12")
@@ -717,7 +828,16 @@ def customer_cover(
             "SELECT provider, expiry_date, subscription_expiry FROM connections WHERE customer_id = ?",
             (customer_id,),
         ).fetchall()
-    key = infer_plan_bundle(connections, plan)
+    plan_for_bundle = plan
+    stored = ((plan or {}).get("bundle") or "").strip()
+    covered = bundle_providers(stored) if stored else None
+    if covered:
+        from .provider_modules import enabled_providers
+
+        if not covered <= set(enabled_providers(conn)):
+            plan_for_bundle = dict(plan or {})
+            plan_for_bundle["bundle"] = ""
+    key = infer_plan_bundle(connections, plan_for_bundle)
     days = int((plan or {}).get("validity_days") or 0)
     pay = conn.execute(
         "SELECT paid_at FROM payments WHERE customer_id = ? "
@@ -760,15 +880,32 @@ def renewal_bill_amount(
     """Plan + GST, or this customer's usual collect amount if one is saved."""
     quote = quoted_charge(conn_row, package_row)
     plan = customer_custom_plan(conn, int(conn_row["customer_id"]))
+    pkg_name = ""
+    if package_row is not None:
+        pkg_name = str(_row_get(package_row, "name") or "").strip()
     if plan and plan["amount_paise"] > 0 and custom_plan_covers(plan, _row_get(conn_row, "provider")):
-        return {
-            "amount_paise": plan["amount_paise"],
-            "gst_percentage": 0,
-            "amount_exclusive": False,
-            "quote": quote,
-            "usual_paise": plan["amount_paise"],
-            "custom_plan": plan,
-        }
+        plan_name = str(plan.get("name") or "").strip()
+        combo_lines = combo_covered_connections(
+            conn, int(conn_row["customer_id"]), plan
+        )
+        # Multi-line household combo always bills the saved combo amount (once).
+        # Single-line: if portal plan name changed, bill the new catalog price.
+        if (
+            len(combo_lines) <= 1
+            and pkg_name
+            and plan_name
+            and plan_name.casefold() != pkg_name.casefold()
+        ):
+            pass
+        else:
+            return {
+                "amount_paise": plan["amount_paise"],
+                "gst_percentage": 0,
+                "amount_exclusive": False,
+                "quote": quote,
+                "usual_paise": plan["amount_paise"],
+                "custom_plan": plan,
+            }
     return {
         "amount_paise": quote["base_paise"] if quote["exclusive"] else quote["total_paise"],
         "gst_percentage": quote["gst_percentage"],
@@ -777,6 +914,23 @@ def renewal_bill_amount(
         "usual_paise": 0,
         "custom_plan": None,
     }
+
+
+def renewal_package_total_paise(billed: dict) -> int:
+    """GST-inclusive renewal charge, rounded up to a whole rupee."""
+    amount = int(billed.get("amount_paise") or 0)
+    if amount <= 0:
+        return 0
+    rate = float(billed.get("gst_percentage") or 0)
+    if billed.get("amount_exclusive"):
+        _, total = gst_on_exclusive(amount, rate)
+        return round_up_rupee(total)
+    return round_up_rupee(amount)
+
+
+def ledger_advance_paise(conn: sqlite3.Connection, customer_id: int) -> int:
+    """Unallocated cash already sitting on the household ledger."""
+    return max(0, int(customer_ledger(conn, customer_id).get("credit_paise") or 0))
 
 
 def ensure_railtel_exclusive_gst(conn: sqlite3.Connection) -> dict:
@@ -1154,12 +1308,36 @@ def _is_portal_outside_bill(bill) -> bool:
     return source == "portal_outside" or notes.startswith("Renewed on portal")
 
 
-def _payment_can_cover_outside(bill, pay) -> bool:
-    """Outside-portal renewals need a payment on/after the day we detected them.
+def _is_unpaid_renew_followup_bill(bill) -> bool:
+    """Unpaid renewal chase — old leftover credit must not clear it."""
+    if _is_portal_outside_bill(bill):
+        return True
+    try:
+        collect_later = int(bill["collect_later"] or 0)
+    except (KeyError, IndexError, TypeError):
+        collect_later = 0
+    kind = ""
+    try:
+        kind = str(bill["followup_kind"] or "").strip().lower()
+    except (KeyError, IndexError, TypeError):
+        kind = ""
+    notes = ""
+    try:
+        notes = str(bill["notes"] or "")
+    except (KeyError, IndexError, TypeError):
+        notes = ""
+    return bool(collect_later) and (
+        kind == "renew" or notes.startswith("Payment not collected")
+    )
 
-    Older leftover credit must not silently clear 'enter this cash' follow-ups.
+
+def _payment_can_cover_outside(bill, pay) -> bool:
+    """Unpaid renew follow-ups need a payment on/after the day they were billed.
+
+    Older leftover credit must not silently clear 'enter this cash' dues —
+    including VK renews billed as custom_plan / renewal with collect later.
     """
-    if not _is_portal_outside_bill(bill):
+    if not _is_unpaid_renew_followup_bill(bill):
         return True
     bill_day = (bill["created_at"] or "")[:10]
     pay_day = (pay["paid_at"] or "")[:10]
@@ -1422,13 +1600,18 @@ def customer_ledger(conn: sqlite3.Connection, customer_id: int) -> dict:
         "WHERE customer_id = ? AND lower(COALESCE(mode, '')) != 'adjustment'",
         (customer_id,),
     ).fetchone()
-    # Outside-portal renew follow-ups must stay visible in To collect even when
+    # Unpaid renew follow-ups must stay visible in To collect even when
     # older leftover credit cannot be applied to them.
     outside = conn.execute(
         "SELECT COALESCE(SUM(total_paise - paid_paise), 0) AS due FROM bills "
         "WHERE customer_id = ? AND collect_later = 1 "
         "AND status IN ('pending', 'partial') "
-        "AND (source = 'portal_outside' OR COALESCE(notes, '') LIKE 'Renewed on portal%')",
+        "AND ("
+        "  source = 'portal_outside' "
+        "  OR COALESCE(followup_kind, '') = 'renew' "
+        "  OR COALESCE(notes, '') LIKE 'Renewed on portal%' "
+        "  OR COALESCE(notes, '') LIKE 'Payment not collected%'"
+        ")",
         (customer_id,),
     ).fetchone()
 
@@ -1565,7 +1748,7 @@ def bill_for_renewal(
     collect_later: bool = False,
     promise_date: str = "",
     outside_portal: bool = False,
-) -> tuple[int, date, date]:
+) -> tuple[int | None, date, date]:
     """Create the renewal bill and return (bill_id, period_start, new_expiry).
 
     The provider's own expiry date wins when we could read it; otherwise we fall
@@ -1574,6 +1757,10 @@ def bill_for_renewal(
     Unpaid portal renews (collect_later or no cash on the job) go on Payment
     follow-up so they can be chased. outside_portal marks renewals done on the
     provider site (not via VK) so old credit cannot silently clear them.
+
+    If the ledger already holds advance cash, that credit pays this renewal:
+    matching amounts leave due at 0, a shortfall stays due, and extra stays
+    as advance.
     """
     billed = renewal_bill_amount(conn, conn_row, package_row)
     custom = billed.get("custom_plan")
@@ -1588,6 +1775,25 @@ def bill_for_renewal(
     if new_expiry < period_start:
         period_start = today()
 
+    customer_id = int(conn_row["customer_id"])
+    if (conn_row["provider"] or "").lower() == "hathway":
+        from .hathway_billing import (
+            flag_hathway_collect_later,
+            uses_scheduled_hathway_billing,
+        )
+
+        if uses_scheduled_hathway_billing(conn, customer_id):
+            # STB expiry still advances; the Hathway charge is the scheduled bill.
+            bill_id = None
+            if collect_later:
+                bill_id = flag_hathway_collect_later(
+                    conn,
+                    customer_id,
+                    promise_date=promise_date,
+                    outside_portal=outside_portal,
+                )
+            return bill_id, period_start, new_expiry
+
     package_name = (
         (package_row["name"] if package_row is not None else None)
         or conn_row["upstream_plan_name"]
@@ -1601,8 +1807,13 @@ def bill_for_renewal(
         return bill_id, period_start, new_expiry
 
     follow = bool(collect_later) and int(billed["amount_paise"] or 0) > 0
-    customer_id = int(conn_row["customer_id"])
     connection_id = int(conn_row["id"])
+    advance = ledger_advance_paise(conn, customer_id)
+    package_total = renewal_package_total_paise(billed)
+    # Advance already collected for this cycle must settle the renewal bill.
+    # Matching credit leaves due at 0; a short renewal payment leaves the gap due.
+    if follow and not outside_portal and advance > 0 and package_total > 0:
+        follow = False
     # Any leftover credit must become a prior bill before we open a new
     # portal_outside chase — otherwise every customer hits the 849 pattern.
     if follow and outside_portal:
@@ -1612,6 +1823,14 @@ def bill_for_renewal(
     notes = "Renewed on portal — payment not collected" if (follow and outside_portal) else (
         "Payment not collected" if follow else None
     )
+    if not follow and advance > 0 and package_total > 0:
+        if advance >= package_total:
+            notes = "Paid from advance"
+        else:
+            notes = (
+                f"Advance ₹{fmt_rupees(advance)} applied — "
+                f"₹{fmt_rupees(package_total - advance)} still due"
+            )
     source = "portal_outside" if (follow and outside_portal) else "renewal"
     if custom:
         package_name = custom["name"]
@@ -1621,6 +1840,7 @@ def bill_for_renewal(
         notes = f"{notes} · {extra}" if notes else extra
         existing = covering_custom_plan_bill(conn, customer_id)
         if existing is not None:
+            # Combo already billed for this cycle — later connection renews add ₹0.
             if follow and existing["status"] in ("pending", "partial"):
                 conn.execute(
                     "UPDATE bills SET collect_later = 1, "
@@ -1640,6 +1860,40 @@ def bill_for_renewal(
                 )
                 _set_promise_date(conn, int(existing["id"]), promise_date)
             return int(existing["id"]), period_start, new_expiry
+        # Multi-connection combo: bill full amount only after the last peer renews.
+        pending_peers = combo_peers_still_due(
+            conn,
+            customer_id,
+            custom,
+            renewing_connection_id=connection_id,
+            new_expiry=new_expiry,
+        )
+        if pending_peers:
+            waiting = ", ".join(
+                str(_row_get(p, "upstream_id") or f"#{p['id']}") for p in pending_peers[:4]
+            )
+            hold_notes = (
+                f"Household combo held — renew remaining connection(s) first"
+                f" ({waiting}), then ₹{fmt_rupees(custom['amount_paise'])} will be billed"
+            )
+            bill_id = create_bill(
+                conn,
+                customer_id=customer_id,
+                connection_id=connection_id,
+                package_id=None,
+                package_name=package_name,
+                amount_paise=0,
+                period_start=period_start,
+                period_end=new_expiry,
+                source="custom_plan_hold",
+                gst_percentage=0,
+                job_id=job_id,
+                notes=hold_notes,
+                collect_later=False,
+                followup_kind="",
+                amount_exclusive=False,
+            )
+            return bill_id, period_start, new_expiry
     elif billed["usual_paise"]:
         plan_total = billed["quote"]["total_paise"]
         extra = f"Custom collect (plan + GST ₹{fmt_rupees(plan_total)})"
@@ -1663,6 +1917,22 @@ def bill_for_renewal(
     )
     if follow:
         _set_promise_date(conn, bill_id, promise_date)
+    # Keep household "usual collect" aligned with the plan just renewed on portal.
+    if not custom and package_row is not None and int(billed["amount_paise"] or 0) > 0:
+        charged = conn.execute(
+            "SELECT total_paise FROM bills WHERE id = ?", (bill_id,)
+        ).fetchone()
+        total = int(charged["total_paise"]) if charged else 0
+        if total > 0:
+            set_customer_custom_plan(
+                conn,
+                customer_id,
+                name=package_name or str(_row_get(package_row, "name") or ""),
+                amount_paise=total,
+                validity_days=int(_row_get(package_row, "validity_days") or 30) or 30,
+                details=package_name or "",
+                bundle="internet",
+            )
     return bill_id, period_start, new_expiry
 
 
@@ -1746,6 +2016,9 @@ def run_bill_checker(conn: sqlite3.Connection, *, as_of: date | None = None) -> 
     for row in rows:
         if (row["status"] or "").lower() != "active":
             skip("connection_not_active")
+            continue
+        if (row["provider"] or "").lower() == "hathway":
+            skip("hathway_scheduled_billing")
             continue
         if (row["billing_type"] or "").lower() == "prepaid" or (row["provider"] or "").lower() == "railtel":
             skip("prepaid_no_cycle_bill")

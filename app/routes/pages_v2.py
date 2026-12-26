@@ -13,6 +13,7 @@ from ..config import settings
 from ..db import connection, log_activity, transaction
 from ..money import fmt_rupees, today
 from ..upstream import jobs as job_queue
+from ..provider_modules import filter_providers
 from ..upstream.providers import PROVIDERS
 from .pages import _forbid_settlement, _list_qs, _redirect, _render, _settlement_agent_id, railtel_check_context
 from .pay_portal import pay_admin_context
@@ -183,7 +184,7 @@ def v2_customers(request: Request):
         filter_q=filter_q,
         dealer_filter_q=dealer_filter_q,
         railtel_account=railtel_account,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         areas=areas,
         none_area=repo.NONE_AREA,
         list_next=list_next,
@@ -343,7 +344,7 @@ def v2_expiring_today(request: Request):
         rows=rows,
         stats=stats,
         provider=provider,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         areas=areas,
         list_next=list_next,
         when=when,
@@ -423,7 +424,7 @@ def v2_unpaid_renewals(request: Request):
         stats=stats,
         period=period,
         provider=provider,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         areas=areas,
         list_next=list_next,
         payment_modes=("cash", "upi", "scanner", "owner_upi", "bank"),
@@ -647,18 +648,15 @@ def v2_wa_confirmations(request: Request):
     blocked = _require_admin_wa(request)
     if blocked:
         return blocked
-    from ..messaging import renewed_whatsapp_url
+    from ..messaging import confirm_queue_kind, confirm_queue_whatsapp_text, confirm_queue_whatsapp_url
     from ..whatsapp_notify import list_pending_wa_confirms
 
     with connection() as conn:
         rows = list_pending_wa_confirms(conn)
     for row in rows:
-        row["wa_url"] = renewed_whatsapp_url(
-            row.get("customer_name"),
-            row.get("phone"),
-            row.get("provider"),
-            providers_csv=row.get("providers"),
-        ) or ""
+        row["send_kind"] = confirm_queue_kind(row)
+        row["wa_text"] = confirm_queue_whatsapp_text(row)
+        row["wa_url"] = confirm_queue_whatsapp_url(row) or ""
     return _render_v2(request, "wa_confirmations.html", rows=rows)
 
 
@@ -667,7 +665,7 @@ def v2_wa_confirm_phone(request: Request, item_id: int):
     blocked = _require_admin_wa(request)
     if blocked:
         return blocked
-    from ..messaging import renewed_whatsapp_url
+    from ..messaging import confirm_queue_whatsapp_url
     from ..whatsapp_notify import get_pending_wa_confirm, mark_wa_confirm
 
     with transaction() as conn:
@@ -678,12 +676,7 @@ def v2_wa_confirm_phone(request: Request, item_id: int):
                 flash="That confirmation is no longer pending.",
                 level="err",
             )
-        wa = renewed_whatsapp_url(
-            item.get("customer_name"),
-            item.get("phone"),
-            item.get("provider"),
-            providers_csv=item.get("providers"),
-        )
+        wa = confirm_queue_whatsapp_url(item)
         if not wa:
             return _redirect(
                 "/v2/wa-confirmations",
@@ -695,7 +688,12 @@ def v2_wa_confirm_phone(request: Request, item_id: int):
 
     if is_fetch_request():
         return JSONResponse({"ok": True})
-    return RedirectResponse(wa, status_code=303)
+    return _redirect(
+        "/v2/wa-confirmations",
+        flash="Opening WhatsApp on this phone.",
+        whatsapp_url=wa,
+        open_whatsapp=True,
+    )
 
 
 @router.post("/wa-confirmations/{item_id}/office")
@@ -714,12 +712,19 @@ def v2_wa_confirm_office(request: Request, item_id: int):
                 flash="That confirmation is no longer pending.",
                 level="err",
             )
+    from ..messaging import confirm_queue_kind
+
+    kind = confirm_queue_kind(item)
+    extra = {}
+    if item.get("amount_paise") is not None:
+        extra["amount_paise"] = int(item["amount_paise"] or 0)
     reason = queue_customer_message(
         customer_id=int(item["customer_id"]),
-        kind="renewed",
+        kind=kind if kind in {"renewed", "payment", "payment_and_renewed"} else "renewed",
         connection_id=int(item["connection_id"]) if item.get("connection_id") else None,
         provider=item.get("provider") or None,
         agent_id=int(agent["id"]) if agent.get("id") else None,
+        **extra,
     )
     if reason:
         return _redirect(
@@ -731,7 +736,11 @@ def v2_wa_confirm_office(request: Request, item_id: int):
         mark_wa_confirm(conn, item_id, "office")
     return _redirect(
         "/v2/wa-confirmations",
-        flash=f"Renewal confirmation is being sent to {item.get('customer_name')} from the office WhatsApp.",
+        flash=(
+            f"Payment and renewal confirmation is being sent to {item.get('customer_name')} from the office WhatsApp."
+            if kind == "payment_and_renewed"
+            else f"Renewal confirmation is being sent to {item.get('customer_name')} from the office WhatsApp."
+        ),
     )
 
 
@@ -800,7 +809,7 @@ def v2_expiry_reminders(request: Request):
         when_labels=LABEL_BY_WHEN,
         when_counts=when_counts,
         provider_counts=provider_counts,
-        providers=PROVIDERS,
+        providers=filter_providers(),
     )
 
 

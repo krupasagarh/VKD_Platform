@@ -10,6 +10,7 @@ import re
 import sqlite3
 
 from .money import now_iso, to_paise
+from .operator_profile import default_pincode, default_town
 
 # name, rupees for 30 days, validity days
 IPTV_CATALOG: tuple[tuple[str, str, int], ...] = (
@@ -117,7 +118,7 @@ def subscribe_iptv(
     pack: str,
     expiry: str = "",
     address: str = "",
-    city: str = "Tiptur",
+    city: str = "",
     state: str = "Karnataka",
     pincode: str = "572201",
 ) -> dict:
@@ -146,8 +147,8 @@ def subscribe_iptv(
                 name,
                 mobile,
                 (address or "").strip(),
-                (city or "Tiptur").strip() or "Tiptur",
-                (pincode or "").strip() or "572201",
+                (city or "").strip() or default_town(),
+                (pincode or "").strip() or default_pincode(),
                 f"ANT IPTV · {(state or 'Karnataka').strip()}",
                 stamp,
                 stamp,

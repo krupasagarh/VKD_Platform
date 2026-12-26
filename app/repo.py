@@ -418,7 +418,7 @@ def _customer_expiry_sql(provider: str) -> str:
 def _provider_id_maps_sql(*, customer_col: str = "c.id") -> str:
     """Per-provider upstream ids and id:login maps for inline portal actions."""
     parts: list[str] = []
-    for prov in ("railtel", "hathway", "iptv", "ott"):
+    for prov in ("railtel", "hathway", "gtpl", "iptv", "ott"):
         parts.append(
             f"(SELECT GROUP_CONCAT(cn.upstream_id, ', ') FROM connections cn "
             f"WHERE cn.customer_id = {customer_col} AND cn.provider = '{prov}' "
@@ -1432,7 +1432,8 @@ PACKAGE_IN_USE = (
 
 def list_packages(conn: sqlite3.Connection, *, provider: str = "", query: str = "",
                   only_active: bool = False, in_use: bool | None = None,
-                  limit: int | None = None) -> list[sqlite3.Row]:
+                  limit: int | None = None,
+                  providers: tuple[str, ...] | list[str] | None = None) -> list[sqlite3.Row]:
     """List plans. `in_use=True` keeps only plans some connection is on.
 
     The full catalog is ~800 rows, most of them à-la-carte entries nobody is on,
@@ -1443,6 +1444,12 @@ def list_packages(conn: sqlite3.Connection, *, provider: str = "", query: str = 
     if provider:
         where.append("p.provider = ?")
         params.append(provider)
+    elif providers is not None:
+        keys = [str(item).strip().lower() for item in providers if str(item).strip()]
+        if not keys:
+            return []
+        where.append("p.provider IN (" + ",".join("?" for _ in keys) + ")")
+        params.extend(keys)
     if query:
         where.append("p.name LIKE ?")
         params.append(f"%{query.strip()}%")
@@ -1462,10 +1469,19 @@ def list_packages(conn: sqlite3.Connection, *, provider: str = "", query: str = 
     ).fetchall()
 
 
-def count_packages(conn: sqlite3.Connection) -> dict:
+def count_packages(conn: sqlite3.Connection, providers: tuple[str, ...] | list[str] | None = None) -> dict:
+    where = ""
+    params: list = []
+    if providers is not None:
+        keys = [str(item).strip().lower() for item in providers if str(item).strip()]
+        if not keys:
+            return {"total": 0, "in_use": 0, "unused": 0}
+        where = "WHERE p.provider IN (" + ",".join("?" for _ in keys) + ")"
+        params.extend(keys)
     row = conn.execute(
         f"SELECT COUNT(*) AS total, "
-        f"SUM(CASE WHEN {PACKAGE_IN_USE} THEN 1 ELSE 0 END) AS in_use FROM packages p"
+        f"SUM(CASE WHEN {PACKAGE_IN_USE} THEN 1 ELSE 0 END) AS in_use FROM packages p {where}",
+        params,
     ).fetchone()
     total = int(row["total"] or 0)
     in_use = int(row["in_use"] or 0)
@@ -1732,7 +1748,8 @@ def payment_allocations(conn: sqlite3.Connection, payment_id: int) -> list[sqlit
 
 def provider_overview(conn: sqlite3.Connection) -> list[dict]:
     """Per-provider dealer snapshot plus what we hold locally for that provider."""
-    from .upstream import PROVIDERS, id_problem, provider_label
+    from .provider_modules import enabled_providers
+    from .upstream import id_problem, provider_label
 
     snapshots = {
         row["provider"]: row
@@ -1740,7 +1757,7 @@ def provider_overview(conn: sqlite3.Connection) -> list[dict]:
     }
 
     out: list[dict] = []
-    for provider in PROVIDERS:
+    for provider in enabled_providers(conn):
         counts = conn.execute(
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active "
@@ -2881,6 +2898,7 @@ def dashboard_stats(
         "owner": owner,
         "iptv": {} if pf else iptv_stats(conn),
         "ott": {} if pf else ott_stats(conn),
+        "gtpl": {} if pf else gtpl_stats(conn),
         "railtel": {} if pf == "hathway" else railtel_stats(conn),
         "followups": collect_later_stats(conn, provider=pf, collector_id=collector_id),
         "unpaid_renewals_month": collect_later_stats(
@@ -3044,6 +3062,11 @@ def iptv_stats(conn: sqlite3.Connection) -> dict:
 def ott_stats(conn: sqlite3.Connection) -> dict:
     """Local SmartPlay OTT connections plus the last dealer-wallet snapshot."""
     return prepaid_connection_stats(conn, "ott")
+
+
+def gtpl_stats(conn: sqlite3.Connection) -> dict:
+    """Local GTPL boxes. Portal counts stay blank until live GTPL login is enabled."""
+    return prepaid_connection_stats(conn, "gtpl")
 
 
 def list_prepaid_subscriptions(
@@ -3637,9 +3660,9 @@ def set_complaint_customers(
 def complaint_customers(conn: sqlite3.Connection, complaint_id: int) -> list[dict]:
     return [
         {"id": int(r["id"]), "name": r["name"] or "", "phone": r["phone"] or "",
-         "upstream_id": r["upstream_id"] or ""}
+         "code": r["code"] or "", "upstream_id": r["upstream_id"] or ""}
         for r in conn.execute(
-            "SELECT c.id, c.name, c.phone, "
+            "SELECT c.id, c.name, c.code, c.phone, "
             "(SELECT cn.upstream_id FROM connections cn WHERE cn.customer_id = c.id "
             " AND trim(COALESCE(cn.upstream_id, '')) != '' "
             " ORDER BY CASE cn.provider WHEN 'railtel' THEN 0 ELSE 1 END, cn.id LIMIT 1) "
@@ -3659,19 +3682,31 @@ def attach_tagged_customers(conn: sqlite3.Connection, rows) -> list[dict]:
     if ids:
         marks = ",".join("?" * len(ids))
         for r in conn.execute(
-            f"SELECT cc.complaint_id, c.id, c.name, c.phone "
+            f"SELECT cc.complaint_id, c.id, c.name, c.code, c.phone, "
+            f"(SELECT cn.upstream_id FROM connections cn WHERE cn.customer_id = c.id "
+            f" AND trim(COALESCE(cn.upstream_id, '')) != '' "
+            f" ORDER BY CASE cn.provider WHEN 'railtel' THEN 0 ELSE 1 END, cn.id LIMIT 1) "
+            f"AS upstream_id "
             f"FROM complaint_customers cc JOIN customers c ON c.id = cc.customer_id "
             f"WHERE cc.complaint_id IN ({marks}) ORDER BY c.name COLLATE NOCASE",
             ids,
         ):
             by[int(r["complaint_id"])].append(
-                {"id": int(r["id"]), "name": r["name"] or "", "phone": r["phone"] or ""}
+                {
+                    "id": int(r["id"]),
+                    "name": r["name"] or "",
+                    "code": r["code"] or "",
+                    "phone": r["phone"] or "",
+                    "upstream_id": r["upstream_id"] or "",
+                }
             )
     for row in out:
         tagged = by.get(int(row["id"])) or [{
             "id": int(row["customer_id"]),
             "name": row.get("customer_name") or "",
+            "code": row.get("customer_code") or "",
             "phone": row.get("customer_phone") or "",
+            "upstream_id": "",
         }]
         row["tagged_customers"] = tagged
         row["tagged_count"] = len(tagged)

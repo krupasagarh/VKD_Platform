@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_list_tools.html" import table_tools, late_badge %}
 {% set active = "iptv" %}
-{% block title %}ANT IPTV · VK Platform{% endblock %}
+{% block title %}ANT IPTV · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -106,7 +106,7 @@
         </div>
         <div class="field">
           <label>City *</label>
-          <input type="text" name="city" value="Tiptur" required>
+          <input type="text" name="city" value="{{ default_town() }}" required>
         </div>
         <div class="field">
           <label>Pincode</label>
@@ -161,12 +161,14 @@
         {% if left is not none and left > 7 %}<span class="badge badge-ok">active</span>{% endif %}
       </td>
       <td style="white-space:nowrap">
-        {% if can('portal_actions') %}
+        {% if can_check %}
         <form class="inline-form" method="post" action="/connections/{{ r.id }}/action">
           <input type="hidden" name="action" value="status">
           <input type="hidden" name="next" value="/iptv">
           <button class="btn btn-small" type="submit">Check Status</button>
         </form>
+        {% endif %}
+        {% if can_portal %}
         <form class="inline-form" method="post" action="/connections/{{ r.id }}/action">
           <input type="hidden" name="action" value="renew">
           <input type="hidden" name="next" value="/iptv">

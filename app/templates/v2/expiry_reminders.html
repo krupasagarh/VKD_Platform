@@ -1,6 +1,6 @@
 {% extends "v2/base.html" %}
 {% set active = "home" %}
-{% block title %}Expiry reminders · VK Digital{% endblock %}
+{% block title %}Expiry reminders · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -33,7 +33,7 @@
   </a>
   {% endfor %}
 </div>
-<div class="v2-chips" style="padding-top:4px">
+<div class="v2-chips" style="padding-top:4px" data-filter-label="Service">
   <a href="/v2/expiry-reminders?when={{ when }}"
      class="v2-chip {% if not provider %}on{% endif %}">All</a>
   {% for p in providers %}

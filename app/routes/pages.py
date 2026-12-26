@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, unquote
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from .. import auth, billing, bix_history, bix_schedule, bix_sync, brand, customer_estimate, field, hathway_expiry_sync, hathway_finance, hathway_network, inventory, iptv_plans, line_check, list_exports, ott_plans, public_pay, railtel_finance, repo, service_notices, settlements
+from .. import auth, billing, bix_history, bix_schedule, bix_sync, brand, customer_estimate, customer_location, field, hathway_billing, hathway_expiry_sync, hathway_finance, hathway_network, inventory, iptv_plans, line_check, list_exports, ott_plans, public_pay, railtel_finance, repo, service_notices, settlements
 from ..csv_export import EXPORT_ROW_LIMIT, export_url, wants_csv
 from ..config import settings
 from ..db import connection, get_setting, is_fetch_request, log_activity, set_setting, transaction
@@ -31,6 +31,16 @@ from ..money import (
     today,
 )
 from ..plans import price_plan
+from ..operator_profile import default_pincode, default_town
+from ..provider_modules import (
+    MODULES,
+    disabled_message,
+    enabled_providers,
+    filter_providers,
+    provider_enabled,
+    providers_with_connections,
+    save_enabled_providers,
+)
 from ..upstream import jobs as job_queue
 from ..upstream.providers import (
     ACCOUNT_ACTIONS,
@@ -102,10 +112,10 @@ def maps_search_url(
     *,
     name: str = "",
     sub_area: str = "",
-    area: str = "Tiptur",
+    area: str = "",
 ) -> str:
     """Open Google Maps search — for houses not geo-tagged yet."""
-    parts = [p.strip() for p in (name, sub_area, area) if (p or "").strip()]
+    parts = [p.strip() for p in (name, sub_area, area or default_town()) if (p or "").strip()]
     if not parts:
         return "https://www.google.com/maps"
     return f"https://www.google.com/maps/search/?api=1&query={quote(', '.join(parts))}"
@@ -225,6 +235,9 @@ def _safe_next(next_url: str, fallback: str) -> str:
                 keep["tab"] = tab
             if (qs.get("filter") or [""])[0] == "payments":
                 keep["filter"] = "payments"
+            watch = (qs.get("watch_job") or [""])[0]
+            if watch.isdigit():
+                keep["watch_job"] = watch
             if keep:
                 return f"{base}?{urlencode(keep)}"
         return base
@@ -252,6 +265,8 @@ def _job_flash(action: str, job_id: int, provider: str, *, busy_note: str = "") 
                 msg = f"{label} started as job #{job_id}."
         else:
             msg = f"{label} started as job #{job_id} (simulate — no portal)."
+    elif action == "package_list":
+        msg = f"{label} started as job #{job_id}."
     else:
         msg = f"{label} queued as job #{job_id}. Confirm it to run."
     return msg + (busy_note or "")
@@ -488,6 +503,11 @@ def _render(request: Request, template: str, **context) -> HTMLResponse:
     context.setdefault("whatsapp_auto_open", request.query_params.get("wa_open", "") == "1")
     context.setdefault("nav", chrome["nav"])
     context.setdefault("provider_labels", PROVIDER_LABELS_VIEW)
+    enabled_now = enabled_providers()
+    enabled_set = set(enabled_now)
+    context.setdefault("enabled_providers", enabled_now)
+    context.setdefault("filter_providers", filter_providers())
+    context.setdefault("provider_on", lambda key: (key or "").strip().lower() in enabled_set)
     from ..railtel_accounts import (
         RAILTEL_DEALER_LABELS,
         RAILTEL_DEALER_SHORT,
@@ -507,10 +527,24 @@ def _render(request: Request, template: str, **context) -> HTMLResponse:
     context.setdefault("owner_name", settings.operator or "Owner")
     context["current_agent"] = agent
     context["is_admin"] = auth.is_admin(agent)
-    context["can"] = lambda perm: auth.can(agent, perm)
-    context["can_settlements"] = auth.can_use_settlements(agent)
-    context["needs_field_duty"] = field.needs_field_duty(agent)
-    context["field_duty_on"] = field.is_field_duty_on(agent)
+    from ..platform_features import enabled_features, permission_allowed
+
+    features_now = set(enabled_features())
+    context["feature_on"] = lambda key: (key or "").strip().lower() in features_now
+    def _can(perm):
+        if not auth.can(agent, perm):
+            return False
+        if perm == "portal_actions":
+            return "portal" in features_now or "connection_check" in features_now
+        return permission_allowed(perm)
+
+    context["can"] = _can
+    context["can_portal"] = auth.can(agent, "portal_actions") and "portal" in features_now
+    context["can_check"] = auth.can(agent, "portal_actions") and "connection_check" in features_now
+    context["can_settlements"] = auth.can_use_settlements(agent) and "settlements" in features_now
+    field_on = "field" in features_now
+    context["needs_field_duty"] = field.needs_field_duty(agent) and field_on
+    context["field_duty_on"] = field.is_field_duty_on(agent) and field_on
     context["ui_v2"] = request.cookies.get("vk_ui") == "v2"
     context["request"] = request
     return _templates().TemplateResponse(request, template, context)
@@ -875,6 +909,16 @@ def _settlement_range(request: Request) -> tuple[str, str]:
     return day_from, day_to
 
 
+def _settlement_month(request: Request) -> dict:
+    params = request.query_params
+    month = settlements.parse_month_key(params.get("month"))
+    if not month:
+        month = settlements.parse_month_key(params.get("from") or params.get("day"))
+    if not month:
+        month = settlements.default_settle_month()
+    return settlements.month_context(month)
+
+
 def _settlement_agent_id(request: Request, raw: str = "") -> int | None:
     viewer = request.state.agent or {}
     if not auth.sees_all_settlements(viewer):
@@ -909,7 +953,8 @@ def settlements_list(request: Request):
         return blocked
     viewer = request.state.agent
     everyone = auth.sees_all_settlements(viewer)
-    day_from, day_to = _settlement_range(request)
+    month = _settlement_month(request)
+    day_from, day_to = month["day_from"], month["day_to"]
     selected = None
     raw_agent = (request.query_params.get("agent_id") or "").strip()
     if raw_agent.isdigit():
@@ -921,25 +966,48 @@ def settlements_list(request: Request):
         selected = only
     with connection() as conn:
         summary = settlements.live_summaries(
-            conn, day_from=day_from, day_to=day_to, only_agent_id=only
+            conn,
+            day_from=day_from,
+            day_to=day_to,
+            only_agent_id=only,
+            reports_by_period=True,
         )
         handovers = settlements.handover_statement(
-            conn, day_from=day_from, day_to=day_to, agent_id=only
+            conn,
+            day_from=month["period_from"],
+            day_to=month["period_to"],
+            agent_id=only,
+            by_period=True,
         )
+        collecting = None
+        if month["is_settle_month"]:
+            collecting = settlements.live_summaries(
+                conn,
+                day_from=settlements.month_range(month["current_month"])[0],
+                day_to=settlements.month_context(month["current_month"])["day_to"],
+                only_agent_id=only,
+                reports_by_period=True,
+            )
         agents = settlements.active_agents(conn) if everyone else []
+    my_row = None
+    if not everyone:
+        my_row = next((row for row in summary["rows"] if int(row.get("id") or 0) == int(only or 0)), None)
+        if my_row is None:
+            my_row = summary["office"]
     return _render(
         request,
         "settlements.html",
         rows=summary["rows"],
         office=summary["office"],
+        my_row=my_row,
         handovers=handovers,
-        day_from=day_from,
-        day_to=day_to,
+        collecting=collecting,
         everyone=everyone,
         agents=agents,
         selected_agent_id=selected,
         payment_mode_labels=settlements.payment_mode_labels(),
         viewer_is_owner=everyone,
+        **month,
     )
 
 
@@ -951,28 +1019,43 @@ def settlements_new(request: Request):
     viewer = request.state.agent
     everyone = auth.sees_all_settlements(viewer)
     today_s = today().strftime("%Y-%m-%d")
-    period_from, period_to = _settlement_range(request)
+    month = _settlement_month(request)
+    period_from, period_to = month["period_from"], month["period_to"]
     selected = _settlement_agent_id(request, request.query_params.get("agent_id") or "")
     if selected and not field.can_see_agent(viewer, selected):
         selected = int(viewer["id"])
     agent_id = selected or int(viewer["id"])
     with connection() as conn:
         agents = settlements.active_agents(conn) if everyone else []
+        if everyone and not (request.query_params.get("agent_id") or "").strip() and agents:
+            agent_id = int(agents[0]["id"])
+            selected = agent_id
         collection = settlements.collection_for_agent(
-            conn, agent_id=agent_id, day_from=period_from, day_to=period_to
+            conn, agent_id=agent_id, day_from=month["day_from"], day_to=month["day_to"]
+        )
+        summary = settlements.live_summaries(
+            conn,
+            day_from=month["day_from"],
+            day_to=month["day_to"],
+            only_agent_id=agent_id,
+            reports_by_period=True,
         )
         cash_recipients = settlements.cash_recipient_options(conn, settings.operator)
+    due_row = next((row for row in summary["rows"] if int(row.get("id") or 0) == int(agent_id)), None)
+    if due_row is None:
+        due_row = summary["office"]
+    due_paise = 0 if due_row.get("is_owner") else max(0, int(due_row.get("balance_paise") or 0))
     return _render(
         request,
         "settlement_form.html",
         report=None,
         collection=collection,
+        due_row=due_row,
+        due_paise=due_paise,
         everyone=everyone,
         agents=agents,
         selected_agent_id=agent_id,
         self_id=int(viewer["id"]),
-        period_from=period_from,
-        period_to=period_to,
         settled_on=today_s,
         cash_recipients=cash_recipients,
         expense_kinds=settlements.EXPENSE_KINDS,
@@ -980,6 +1063,8 @@ def settlements_new(request: Request):
         proof_labels=dict(settlements.proof_kinds()),
         payment_mode_labels=settlements.payment_mode_labels(),
         form_action="/settlements/new",
+        default_upi_vpa=_owner_upi_default(),
+        **month,
     )
 
 
@@ -993,7 +1078,9 @@ async def settlements_create(request: Request):
     try:
         payload = settlements.parse_form(form)
     except settlements.SettlementError as exc:
-        return _redirect("/settlements/new", flash=str(exc), level="err")
+        month_q = (form.get("collect_month") or "").strip()
+        back = "/settlements/new" + (f"?month={month_q}" if month_q else "")
+        return _redirect(back, flash=str(exc), level="err")
     agent_id = _settlement_agent_id(request, str(form.get("agent_id") or ""))
     if not agent_id or not field.can_see_agent(viewer, agent_id):
         return _forbidden("You can only submit your own settlement.")
@@ -1012,7 +1099,9 @@ async def settlements_create(request: Request):
                 meta_json=json.dumps({"settlement_id": sid, "agent_id": agent_id, "proofs": attached}),
             )
     except settlements.SettlementError as exc:
-        return _redirect("/settlements/new", flash=str(exc), level="err")
+        month_q = (form.get("collect_month") or "").strip()
+        back = "/settlements/new" + (f"?month={month_q}" if month_q else "")
+        return _redirect(back, flash=str(exc), level="err")
     return _redirect(
         f"/settlements/{sid}",
         flash=_proof_save_flash(created=True, attached=attached, skipped=skipped),
@@ -1069,8 +1158,22 @@ def settlements_edit_form(request: Request, settlement_id: int):
         return _forbidden("You cannot edit this settlement.")
     period_from = report["period_from"]
     period_to = report["period_to"]
+    month_key = settlements.parse_month_key(request.query_params.get("month")) or settlements.parse_month_key(
+        period_from
+    )
+    month = settlements.month_context(month_key or settlements.default_settle_month())
     cash_recipients: list[str] = []
-    if (request.query_params.get("from") or "").strip() or (request.query_params.get("to") or "").strip():
+    if (request.query_params.get("month") or "").strip():
+        period_from, period_to = month["period_from"], month["period_to"]
+        with connection() as conn:
+            report["collection"] = settlements.collection_for_agent(
+                conn,
+                agent_id=int(report["agent_id"]),
+                day_from=month["day_from"],
+                day_to=month["day_to"],
+            )
+            cash_recipients = settlements.cash_recipient_options(conn, settings.operator)
+    elif (request.query_params.get("from") or "").strip() or (request.query_params.get("to") or "").strip():
         period_from, period_to = _settlement_range(request)
         with connection() as conn:
             report["collection"] = settlements.collection_for_agent(
@@ -1083,17 +1186,18 @@ def settlements_edit_form(request: Request, settlement_id: int):
     else:
         with connection() as conn:
             cash_recipients = settlements.cash_recipient_options(conn, settings.operator)
+    due_paise = max(0, int(report.get("balance_paise") or 0))
     return _render(
         request,
         "settlement_form.html",
         report=report,
         collection=report.get("collection"),
+        due_row=report,
+        due_paise=due_paise,
         everyone=auth.sees_all_settlements(viewer),
         agents=agents,
         selected_agent_id=int(report["agent_id"]),
         self_id=int(viewer["id"]),
-        period_from=period_from,
-        period_to=period_to,
         settled_on=report["settled_on"],
         cash_recipients=cash_recipients,
         expense_kinds=settlements.EXPENSE_KINDS,
@@ -1101,6 +1205,8 @@ def settlements_edit_form(request: Request, settlement_id: int):
         proof_labels=dict(settlements.proof_kinds()),
         payment_mode_labels=settlements.payment_mode_labels(),
         form_action=f"/settlements/{settlement_id}/edit",
+        default_upi_vpa=_owner_upi_default(str(report.get("owner_upi_vpa") or "")),
+        **{**month, "period_from": period_from, "period_to": period_to},
     )
 
 
@@ -1510,7 +1616,7 @@ def customers_list(request: Request):
         railtel_account=railtel_account,
         sort=sort,
         late_days=late_days,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         areas=areas,
         none_area=repo.NONE_AREA,
         filter_q=filter_q,
@@ -1674,9 +1780,9 @@ def iptv_subscribe(
     phone: str = Form(...),
     name: str = Form(...),
     state: str = Form("Karnataka"),
-    city: str = Form("Tiptur"),
+    city: str = Form(""),
     address: str = Form(""),
-    pincode: str = Form("572201"),
+    pincode: str = Form(""),
     expiry_date: str = Form(""),
 ):
     if not auth.can(request.state.agent, "customers_edit"):
@@ -1789,9 +1895,9 @@ def ott_subscribe(
     phone: str = Form(...),
     name: str = Form(...),
     state: str = Form("Karnataka"),
-    city: str = Form("Tiptur"),
+    city: str = Form(""),
     address: str = Form(""),
-    pincode: str = Form("572201"),
+    pincode: str = Form(""),
     expiry_date: str = Form(""),
 ):
     if not auth.can(request.state.agent, "customers_edit"):
@@ -1836,7 +1942,7 @@ def customer_new_form(request: Request):
         packages = repo.list_packages(conn, only_active=True)
         areas = repo.list_area_options(conn)
     return _render(request, "customer_form.html", customer=None, packages=packages,
-                   providers=PROVIDERS, areas=areas)
+                   providers=enabled_providers(), areas=areas)
 
 
 @router.post("/customers/new")
@@ -1868,7 +1974,7 @@ def customer_create(
                 alt_phone.strip(),
                 email.strip(),
                 address.strip(),
-                area.strip() or "Tiptur",
+                area.strip() or default_town(),
                 sub_area.strip(),
                 pincode.strip(),
                 notes.strip(),
@@ -1925,7 +2031,13 @@ def customer_detail(request: Request, customer_id: int):
         history = bix_history.customer_history(conn, customer_id, kind=bix_kind)
         followups = repo.customer_collect_later(conn, customer_id)
         railtel_invoices = repo.customer_railtel_invoices(conn, customer_id)
+        portal_bill_by_conn = {}
+        for inv in railtel_invoices:
+            conn_id = inv["connection_id"]
+            if conn_id and int(conn_id) not in portal_bill_by_conn:
+                portal_bill_by_conn[int(conn_id)] = inv
         custom_plan = billing.customer_custom_plan(conn, customer_id)
+        hathway_billing_settings = hathway_billing.customer_settings(conn, customer_id)
         plan_paise = int((custom_plan or {}).get("amount_paise") or 0)
         collect_quotes = {}
         for cn in connections:
@@ -1970,6 +2082,23 @@ def customer_detail(request: Request, customer_id: int):
         hw_ids = [int(c["id"]) for c in connections if c["provider"] == "hathway"]
         hw_placed = hathway_network.placements(conn, hw_ids)
         hw_choices = hathway_network.node_choices(conn) if hw_ids else []
+        location_token = customer_location.ensure_location_token(conn, customer_id)
+        from ..gtpl_packages import load_catalog
+
+        gtpl_packages = load_catalog(conn)
+
+    location_url = customer_location.public_customer_url(location_token, request)
+    location_providers = customer["providers"] if "providers" in customer.keys() else ""
+    from ..brand import google_review_url
+
+    with connection() as conn:
+        review_url = google_review_url(conn)
+    location_share_text = customer_location.share_message(
+        customer["name"], location_url, location_providers, review_url
+    )
+    location_wa = customer_location.whatsapp_share_url(
+        customer["name"], customer["phone"], location_url, location_providers, review_url
+    )
 
     # One datalist per provider, rendered once and shared by every form on the page.
     plan_names: dict[str, list[str]] = {p: [] for p in PROVIDERS}
@@ -1994,8 +2123,11 @@ def customer_detail(request: Request, customer_id: int):
         statement=list(reversed(statement)),
         money_month=money_month,
         plan_names=plan_names,
-        providers=PROVIDERS,
-        provider_actions=PROVIDER_ACTIONS,
+        providers=enabled_providers(),
+        provider_actions={
+            key: actions for key, actions in PROVIDER_ACTIONS.items() if provider_enabled(key)
+        },
+        gtpl_packages=gtpl_packages,
         destructive_actions=DESTRUCTIVE_ACTIONS,
         id_problems=id_problems,
         payment_modes=PAYMENT_MODES,
@@ -2011,6 +2143,7 @@ def customer_detail(request: Request, customer_id: int):
         bix_kind=bix_kind,
         followups=followups,
         railtel_invoices=railtel_invoices,
+        portal_bill_by_conn=portal_bill_by_conn,
         public_base_url=settings.public_base_url or str(request.base_url).rstrip("/"),
         collect_quotes=collect_quotes,
         usual_collect_paise=usual_collect_paise,
@@ -2018,9 +2151,11 @@ def customer_detail(request: Request, customer_id: int):
         connection_charges=connection_charges,
         connections_collect_total=connections_collect_total,
         custom_plan=custom_plan,
+        hathway_billing=hathway_billing_settings,
         plan_cover=plan_cover,
         paid_through=paid_through,
-        plan_bundles=billing.PLAN_BUNDLES,
+        plan_bundles=billing.plan_bundles_for(enabled_providers()),
+        plan_example=billing.plan_example_for(enabled_providers()),
         plan_terms=PLAN_TERMS,
         free_reasons=billing.FREE_REASONS,
         owner_reasons=billing.OWNER_REASONS,
@@ -2028,6 +2163,9 @@ def customer_detail(request: Request, customer_id: int):
         if customer["lat"] is not None and customer["lng"] is not None else "",
         maps_view=maps_view_url(customer["lat"], customer["lng"])
         if customer["lat"] is not None and customer["lng"] is not None else "",
+        location_url=location_url,
+        location_wa=location_wa,
+        location_share_text=location_share_text,
         areas=areas,
         pay_intents=pay_intents,
         pay_intents_open=pay_intents_open,
@@ -2055,12 +2193,14 @@ def customer_send_whatsapp(
         if cust is None:
             return _redirect("/customers", flash="Customer not found.", level="err")
         provider = None
+        upstream_id = None
         if conn_id:
             cn = conn.execute(
-                "SELECT provider FROM connections WHERE id = ? AND customer_id = ?",
+                "SELECT provider, upstream_id FROM connections WHERE id = ? AND customer_id = ?",
                 (conn_id, customer_id),
             ).fetchone()
             provider = cn["provider"] if cn else None
+            upstream_id = cn["upstream_id"] if cn else None
         expiry = repo.customer_renewal_expiry(
             conn, customer_id, connection_id=conn_id, provider=provider or ""
         )
@@ -2069,7 +2209,14 @@ def customer_send_whatsapp(
     if kind == "payment":
         wa = payment_received_whatsapp_url(cust["name"], cust["phone"], provider, csv)
     elif kind == "renewed":
-        wa = renewed_whatsapp_url(cust["name"], cust["phone"], provider, csv)
+        wa = renewed_whatsapp_url(
+            cust["name"],
+            cust["phone"],
+            provider,
+            csv,
+            connection_id=conn_id,
+            upstream_id=upstream_id,
+        )
     elif kind == "expired":
         wa = expired_whatsapp_url(
             cust["name"], cust["phone"], provider, csv, expiry=expiry or None
@@ -2156,8 +2303,8 @@ def customer_set_area(
             return _redirect("/customers", flash="Customer not found.", level="err")
         conn.execute(
             "UPDATE customers SET sub_area = ?, "
-            "area = COALESCE(NULLIF(trim(area), ''), 'Tiptur'), updated_at = ? WHERE id = ?",
-            (value, now_iso(), customer_id),
+            "area = COALESCE(NULLIF(trim(area), ''), ?), updated_at = ? WHERE id = ?",
+            (value, default_town(), now_iso(), customer_id),
         )
         log_activity(conn, "area_set", f"Area set to {value}", customer_id=customer_id)
     return _redirect(
@@ -2274,6 +2421,14 @@ def customer_custom_plan_save(
     with transaction() as conn:
         if repo.get_customer(conn, customer_id) is None:
             return _redirect("/customers", flash="Customer not found.", level="err")
+        kind = (bundle or "").strip()
+        allowed = {key for key, _label in billing.plan_bundles_for(enabled_providers(conn))}
+        if kind and kind not in allowed:
+            return _redirect(
+                f"/customers/{customer_id}?tab=plan",
+                flash="That service combination is not enabled for this operator.",
+                level="err",
+            )
         billing.set_customer_custom_plan(
             conn,
             customer_id,
@@ -2284,7 +2439,56 @@ def customer_custom_plan_save(
             bundle=bundle,
         )
         log_activity(conn, "custom_plan", "Customer plan saved", customer_id=customer_id)
-    return _redirect(f"/customers/{customer_id}", flash="Customer plan saved. Collection and printed bills use this.")
+    return _redirect(f"/customers/{customer_id}?tab=plan", flash="Customer plan saved. Collection and printed bills use this.")
+
+
+@router.post("/customers/{customer_id}/hathway-billing")
+def customer_hathway_billing_save(
+    request: Request,
+    customer_id: int,
+    billing_type: str = Form("postpaid"),
+    bill_frequency: str = Form("end_of_month"),
+    bill_days: str = Form("30"),
+    bill_day: str = Form("1"),
+):
+    if not (
+        auth.can(request.state.agent, "customers_edit")
+        or auth.can(request.state.agent, "payments")
+    ):
+        return _forbidden("You cannot change Hathway billing.")
+    with transaction() as conn:
+        if repo.get_customer(conn, customer_id) is None:
+            return _redirect("/customers", flash="Customer not found.", level="err")
+        try:
+            saved = hathway_billing.save_customer_settings(
+                conn,
+                customer_id,
+                billing_type=billing_type,
+                frequency=bill_frequency,
+                days=bill_days,
+                month_day=bill_day,
+            )
+        except ValueError as exc:
+            return _redirect(
+                f"/customers/{customer_id}?tab=plan",
+                flash=str(exc),
+                level="err",
+            )
+        freq_label = {
+            "end_of_month": "end of month",
+            "days": f"every {saved['days']} days",
+            "month_date": f"day {saved['month_day']} of the month",
+        }.get(saved["frequency"], saved["frequency"])
+        log_activity(
+            conn,
+            "hathway_billing",
+            f"Hathway billing set to {saved['billing_type']}, {freq_label}",
+            customer_id=customer_id,
+        )
+    return _redirect(
+        f"/customers/{customer_id}?tab=plan",
+        flash=f"Hathway billing saved: {saved['billing_type']}, {freq_label}.",
+    )
 
 
 @router.post("/customers/{customer_id}/location")
@@ -2403,6 +2607,8 @@ def connection_add(
     provider = provider.strip().lower()
     if provider not in PROVIDERS:
         return _redirect(f"/customers/{customer_id}", flash="Unknown provider.", level="err")
+    if not provider_enabled(provider):
+        return _redirect(f"/customers/{customer_id}", flash=disabled_message(provider), level="err")
     stb = normalise_upstream_id(provider, upstream_id)
     if not stb:
         return _redirect(
@@ -2712,6 +2918,15 @@ def connection_action(
     if not auth.can(request.state.agent, "portal_actions"):
         return _forbidden("You cannot run provider portal actions.")
     action = action.strip().lower()
+    from ..platform_features import disabled_message as feature_disabled_message, feature_enabled
+
+    needed_feature = "connection_check" if action in {"status", "package_list"} else "portal"
+    if not feature_enabled(needed_feature):
+        return _redirect(
+            _safe_next(next, "/customers"),
+            flash=feature_disabled_message(needed_feature),
+            level="err",
+        )
     with transaction() as conn:
         row = conn.execute(
             "SELECT customer_id, provider, upstream_id FROM connections WHERE id = ?",
@@ -2727,6 +2942,12 @@ def connection_action(
                 flash=f"{PROVIDER_LABELS.get(provider, provider)} does not support that action.",
                 level="err",
             )
+        if action == "change_package":
+            return _redirect(
+                f"/customers/{customer_id}",
+                flash="Choose the new GTPL package first.",
+                level="err",
+            )
         problem = id_problem(provider, row["upstream_id"] or "")
         if problem:
             return _redirect(
@@ -2740,9 +2961,15 @@ def connection_action(
                 connection_id=connection_id,
                 action=action,
                 requested_by=_job_by(request),
-                needs_confirmation=action not in ("status", "download_bill"),
+                needs_confirmation=action not in ("status", "download_bill", "package_list"),
             )
         except job_queue.RenewNotAllowed as exc:
+            return _redirect(
+                _safe_next(next, f"/customers/{customer_id}"),
+                flash=str(exc),
+                level="err",
+            )
+        except ValueError as exc:
             return _redirect(
                 _safe_next(next, f"/customers/{customer_id}"),
                 flash=str(exc),
@@ -2763,10 +2990,69 @@ def connection_action(
                     source="renewal",
                 )
         busy_note = _exclusive_busy_note(conn, action, job_id)
+    if action == "download_bill":
+        return _redirect(
+            f"/customers/{customer_id}?watch_job={job_id}&watch_kind=bill",
+            flash="Downloading the latest Railtel bill. Stay on this page — Download PDF and Share bill appear when the file is ready.",
+        )
     dest = _safe_next(next, f"/customers/{customer_id}")
     return _redirect(
         dest,
         flash=_job_flash(action, job_id, provider, busy_note=busy_note),
+    )
+
+
+@router.post("/connections/{connection_id}/change-package")
+def connection_change_package(
+    request: Request,
+    connection_id: int,
+    package_code: str = Form(""),
+    next: str = Form(""),
+):
+    if not auth.can(request.state.agent, "portal_actions"):
+        return _forbidden("You cannot run provider portal actions.")
+    from ..platform_features import disabled_message as feature_disabled_message, feature_enabled
+
+    if not feature_enabled("portal"):
+        return _redirect(
+            _safe_next(next, "/customers"),
+            flash=feature_disabled_message("portal"),
+            level="err",
+        )
+    from ..gtpl_packages import load_catalog, package_by_code
+
+    with transaction() as conn:
+        row = conn.execute(
+            "SELECT customer_id, provider, upstream_id, upstream_plan_name FROM connections WHERE id = ?",
+            (connection_id,),
+        ).fetchone()
+        if row is None:
+            return _redirect("/customers", flash="Connection not found.", level="err")
+        customer_id = int(row["customer_id"])
+        dest = _safe_next(next, f"/customers/{customer_id}")
+        if (row["provider"] or "").lower() != "gtpl":
+            return _redirect(dest, flash="Package change is wired for GTPL first.", level="err")
+        chosen = package_by_code(load_catalog(conn), package_code)
+        if chosen is None:
+            return _redirect(dest, flash="That GTPL package is not in the saved list.", level="err")
+        current = (row["upstream_plan_name"] or "").strip()
+        if current and current.upper() == chosen["name"].upper():
+            return _redirect(dest, flash=f"This STB is already on {chosen['name']}.", level="err")
+        try:
+            job_id = job_queue.enqueue_job(
+                conn,
+                connection_id=connection_id,
+                action="change_package",
+                requested_by=_job_by(request),
+                needs_confirmation=True,
+                payload={"package_code": chosen["code"], "package_name": chosen["name"]},
+            )
+        except (job_queue.RenewNotAllowed, ValueError) as exc:
+            return _redirect(dest, flash=str(exc), level="err")
+        busy_note = _exclusive_busy_note(conn, "change_package", job_id)
+    return _redirect(
+        dest,
+        flash=_job_flash("change_package", job_id, "gtpl", busy_note=busy_note),
     )
 
 
@@ -2788,6 +3074,14 @@ def connection_collect_later(
 ):
     if not auth.can(request.state.agent, "portal_actions"):
         return _forbidden("You cannot run provider portal actions.")
+    from ..platform_features import disabled_message as feature_disabled_message, feature_enabled
+
+    if not feature_enabled("portal"):
+        return _redirect(
+            _safe_next(next, "/customers"),
+            flash=feature_disabled_message("portal"),
+            level="err",
+        )
     with transaction() as conn:
         row = conn.execute(
             "SELECT customer_id, provider, upstream_id, status FROM connections WHERE id = ?",
@@ -2835,10 +3129,17 @@ def connection_collect_later(
             connection_id=connection_id,
         )
         busy_note = _exclusive_busy_note(conn, action, job_id)
-    later_note = " After it succeeds they appear on Payment follow-up"
-    later_note += f" (promised {fmt_date_display(promised)})." if promised else "."
+    later_note = (
+        " Approve the renewal first. The confirmation will wait in WhatsApp confirmation."
+        if auth.is_admin(request.state.agent)
+        else " Approve the renewal first. Office WhatsApp sends the confirmation after it succeeds."
+    )
+    later_note += f" Promised {fmt_date_display(promised)}." if promised else ""
+    dest = _safe_next(next, f"/customers/{customer_id}")
+    if dest.startswith(f"/customers/{customer_id}"):
+        dest = dest.split("#")[0]
     return _redirect(
-        _safe_next(next, f"/customers/{customer_id}"),
+        dest,
         flash=_job_flash(action, job_id, row["provider"], busy_note=busy_note) + later_note,
     )
 
@@ -2855,6 +3156,14 @@ def customer_check_all(
 ):
     if not auth.can(request.state.agent, "portal_actions"):
         return _forbidden("You cannot run provider portal actions.")
+    from ..platform_features import disabled_message as feature_disabled_message, feature_enabled
+
+    if not feature_enabled("connection_check"):
+        return _redirect(
+            _safe_next(next, f"/customers/{customer_id}"),
+            flash=feature_disabled_message("connection_check"),
+            level="err",
+        )
     with transaction() as conn:
         job_ids, skipped = job_queue.enqueue_customer_status(conn, customer_id)
 
@@ -2907,31 +3216,36 @@ def collect_payment(
     wants_wa = (whatsapp or "").strip().lower() in {"1", "on", "true", "yes"}
     if wants_wa and not auth.can(request.state.agent, "customer_whatsapp"):
         wants_wa = False
+    from ..platform_features import feature_enabled
+
+    if wants_wa and not feature_enabled("whatsapp"):
+        wants_wa = False
+    if wants_renew and not feature_enabled("portal"):
+        wants_renew = False
     via = (whatsapp_via or "").strip().lower()
     admin_wa = auth.is_admin(request.state.agent)
-    if via in {"phone", "mobile"}:
-        wants_phone_wa = admin_wa
-        wants_office_wa = not admin_wa
-    elif via in {"off", "none", "0"}:
+    wants_manual_wa = False
+    if not admin_wa:
+        # Agents always confirm from the office laptop. They cannot turn this off.
+        wants_phone_wa = False
+        wants_office_wa = True
+    else:
+        # One admin flow: combined confirmation waits in WhatsApp confirmation.
+        # Chrome is not opened, and the laptop does not send it.
         wants_phone_wa = False
         wants_office_wa = False
-    elif via in {"office", "laptop", "auto"}:
-        wants_phone_wa = False
-        wants_office_wa = True
-    elif whatsapp_shown.strip():
-        wants_phone_wa = False
-        wants_office_wa = wants_wa
-    else:
-        wants_phone_wa = False
-        wants_office_wa = True
+        wants_manual_wa = True
     if (mode or "").strip().lower() == "adjustment":
         wants_phone_wa = False
         wants_office_wa = False
+        wants_manual_wa = False
     later = (mode or "").strip().lower() in {"collect_later", "renew_collect_later"}
 
     if later:
         if not auth.can(request.state.agent, "portal_actions"):
             return _forbidden("You cannot run provider portal actions.")
+        if not feature_enabled("portal"):
+            return _redirect(dest, flash="Portal activation / deactivation is turned off for this operator. Turn it on in Settings → Features.", level="err")
         if not conn_id:
             return _redirect(
                 f"/customers/{customer_id}",
@@ -2980,8 +3294,12 @@ def collect_payment(
         return _redirect(
             f"/customers/{customer_id}",
             flash=_job_flash("renew", job_id, row["provider"])
-            + " After it succeeds they appear on Payment follow-up as Renewed, not paid"
-            + (f" (promised {fmt_date_display(promised)})." if promised else "."),
+            + (
+                " Approve the renewal first. The confirmation will wait in WhatsApp confirmation."
+                if admin_wa
+                else " Approve the renewal first. Office WhatsApp sends the confirmation after it succeeds."
+            )
+            + (f" Promised {fmt_date_display(promised)}." if promised else ""),
         )
 
     amount_paise = to_paise(amount)
@@ -3078,7 +3396,17 @@ def collect_payment(
         renew_blocked = None
         busy_note = ""
         advance_note = ""
-        can_portal = auth.can(request.state.agent, "portal_actions")
+        from ..platform_features import feature_enabled
+
+        can_portal = auth.can(request.state.agent, "portal_actions") and feature_enabled("portal")
+        if wants_manual_wa:
+            wa_mode = "phone"
+        elif wants_phone_wa:
+            wa_mode = "phone"
+        elif wants_office_wa:
+            wa_mode = "office"
+        else:
+            wa_mode = "off"
         for renew_cid in renew_list if can_portal else []:
             cn = conn.execute(
                 "SELECT provider, upstream_id FROM connections WHERE id = ?", (renew_cid,)
@@ -3101,6 +3429,7 @@ def collect_payment(
                     payment_id=payment_id,
                     requested_by=_job_by(request),
                     needs_confirmation=True,
+                    wa_mode=wa_mode,
                 )
             except job_queue.RenewNotAllowed as exc:
                 renew_blocked = f"{label}: {exc}" if len(renew_list) > 1 else str(exc)
@@ -3119,7 +3448,30 @@ def collect_payment(
     wa_url = ""
     auto_wa_note = ""
     open_wa = False
-    if wants_office_wa and settings.whatsapp_web_auto_send:
+    # Collect + renew: wait for approval and a successful portal renew, then one WhatsApp.
+    defer_wa = bool(job_ids)
+    if defer_wa:
+        if wants_manual_wa:
+            auto_wa_note = " After the renewal succeeds, the payment and renewal message will wait in WhatsApp confirmation."
+        elif wants_phone_wa:
+            auto_wa_note = " WhatsApp will open on this phone after the renewal is approved and succeeds."
+        elif wants_office_wa:
+            auto_wa_note = " Office WhatsApp will send the payment and renewal confirmation after the portal renew succeeds."
+    elif wants_manual_wa:
+        from ..whatsapp_notify import hold_admin_payment_confirm
+
+        held = hold_admin_payment_confirm(
+            customer_id=customer_id,
+            payment_id=payment_id,
+            requested_by=_job_by(request),
+            connection_id=conn_id,
+            provider=renew_provider or None,
+        )
+        auto_wa_note = (
+            " Payment confirmation is waiting in WhatsApp confirmation."
+            if held else " WhatsApp confirmation could not be queued."
+        )
+    elif wants_office_wa and settings.whatsapp_web_auto_send:
         from ..whatsapp_notify import queue_customer_message
 
         reason = queue_customer_message(
@@ -3130,7 +3482,7 @@ def collect_payment(
             agent_id=agent_id,
             amount_paise=amount_paise,
             remaining_paise=remaining,
-            renew_queued=bool(job_id),
+            renew_queued=False,
         )
         auto_wa_note = (
             " WhatsApp confirmation is being sent from the office number."
@@ -3150,7 +3502,7 @@ def collect_payment(
                     providers_csv=None if renew_provider else (cust["providers"] or None),
                     amount_paise=amount_paise,
                     remaining_paise=remaining,
-                    renew_queued=bool(job_id),
+                    renew_queued=False,
                 )
                 or ""
             )
@@ -3160,16 +3512,14 @@ def collect_payment(
         due_line = "Nothing outstanding."
     else:
         due_line = f"Due now ₹{fmt_rupees(remaining)}."
-    statement = f"/customers/{customer_id}?tab=statement"
+    customer_page = f"/customers/{customer_id}"
     # POST from #collect can keep that hash; an explicit # replaces it so the
-    # sheet does not cover the renewal approval banner after they send WhatsApp.
+    # sheet does not stay open after Collect.
     def _after_collect(url: str) -> str:
         return url if "#" in url else f"{url}#"
 
     if renew_blocked:
-        dest = _after_collect(
-            f"/customers/{customer_id}" if job_ids else statement
-        )
+        dest = _after_collect(customer_page if job_ids else _redirect_target(next, customer_page))
         return _redirect(
             dest,
             flash=f"{collected}. {due_line} Receipt {receipt}. Renew was blocked — {renew_blocked}"
@@ -3183,29 +3533,35 @@ def collect_payment(
     flash = f"{collected}. {due_line} Receipt {receipt}."
     if len(job_ids) > 1:
         flash += (
-            f" {len(job_ids)} renewals queued ({', '.join(renew_names)}) — confirm them after they leave."
+            f" {len(job_ids)} renewals queued ({', '.join(renew_names)}). "
+            + (
+                "Approve the renewal first. The payment and renewal message will wait in WhatsApp confirmation."
+                if admin_wa
+                else "Approve the renewal first. Office WhatsApp sends the confirmation after it succeeds."
+            )
         )
         if busy_note:
             flash += busy_note
     elif job_id:
-        if (renew_provider or "").lower() in {"iptv", "ott"}:
-            flash += " " + _job_flash("renew", job_id, renew_provider, busy_note=busy_note)
-        else:
-            flash += " Renewal queued — confirm it after they leave."
-            if busy_note:
-                flash += busy_note
+        flash += (
+            " Approve the renewal first. The payment and renewal message will wait in WhatsApp confirmation."
+            if admin_wa
+            else " Approve the renewal first. Office WhatsApp sends the confirmation after it succeeds."
+        )
+        if busy_note:
+            flash += busy_note
     elif wants_renew:
         flash += " Pick a connection if they also need a portal recharge."
     flash += advance_note
-    if wants_phone_wa and wa_url:
+    if not defer_wa and wants_phone_wa and wa_url:
         flash += " Opening WhatsApp on this phone."
-    elif wants_phone_wa:
+    elif not defer_wa and wants_phone_wa:
         flash += " No customer phone for WhatsApp."
     flash += auto_wa_note
     if job_id:
-        target = f"/customers/{customer_id}"
+        target = customer_page
     else:
-        target = _redirect_target(next, statement)
+        target = _redirect_target(next, customer_page)
     return _redirect(
         _after_collect(target),
         flash=flash,
@@ -3365,7 +3721,7 @@ def payments_followup(request: Request):
         followup_kind=kind,
         followup_period=period,
         provider=provider,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         list_next=list_next,
         export_href=export_url("/payments/follow-up", kind=kind, period=period, provider=provider),
         fixed_provider=auth.agent_provider_scope(request.state.agent),
@@ -3574,14 +3930,68 @@ def _extra_particulars(request: Request) -> list[dict]:
     )
 
 
-def _walkin_office():
+def _old_months(request: Request) -> list[dict]:
+    return customer_estimate.parse_old_months(
+        request.query_params.getlist("omonth"),
+        request.query_params.getlist("oamt"),
+        request.query_params.getlist("oplan"),
+        request.query_params.getlist("okind"),
+        request.query_params.getlist("ofrom"),
+        request.query_params.getlist("oto"),
+        request.query_params.getlist("oconn"),
+    )
+
+
+def _estimate_plan_opts(request: Request) -> dict:
     return {
-        "bank_name": customer_estimate.BANK_NAME,
-        "bank_account": customer_estimate.BANK_ACCOUNT,
-        "bank_ifsc": customer_estimate.BANK_IFSC,
-        "upi_id": customer_estimate.UPI_ID,
-        "upi_name": customer_estimate.UPI_NAME,
+        "plan_kind": request.query_params.get("ptype") or "",
+        "period_from": customer_estimate.parse_iso_day(request.query_params.get("pfrom")),
+        "period_to": customer_estimate.parse_iso_day(request.query_params.get("pto")),
+        "connection_id": (request.query_params.get("pconn") or "").strip(),
+        "line_text": customer_estimate.parse_line_text(
+            request.query_params.getlist("lpart"),
+            request.query_params.getlist("ldesc"),
+        ),
     }
+
+
+def _walkin_office():
+    return customer_estimate.payment_details()
+
+
+def _owner_upi_default(saved: str = "") -> str:
+    """Owner UPI shown on a settlement. Operator copies never inherit VK Digital's UPI."""
+    from ..operator_profile import is_operator_instance
+
+    text = (saved or "").strip()
+    if text:
+        return text
+    if is_operator_instance():
+        return (customer_estimate.payment_details().get("upi_id") or "").strip()
+    return "7259316656-3@ibl"
+
+
+def _save_operator_payment(form) -> str:
+    from ..operator_profile import is_operator_instance
+
+    if not is_operator_instance():
+        return ""
+    include_bank = _truthy_flag(str(form.get("bank") or ""))
+    # Print and PDF links do not resubmit the payment fields. Keep the saved details.
+    submitted = any(key in form for key in ("bank_name", "bank_account", "bank_ifsc", "upi_id", "upi_name"))
+    if submitted:
+        with transaction() as conn:
+            details = customer_estimate.save_payment_details(
+                conn,
+                bank_name=str(form.get("bank_name") or ""),
+                bank_account=str(form.get("bank_account") or ""),
+                bank_ifsc=str(form.get("bank_ifsc") or ""),
+                upi_id=str(form.get("upi_id") or ""),
+                upi_name=str(form.get("upi_name") or ""),
+            )
+    else:
+        details = customer_estimate.payment_details()
+    return customer_estimate.payment_details_error(details, include_bank=include_bank)
 
 
 def _parse_lead_id(raw) -> int | None:
@@ -3636,6 +4046,13 @@ def _customer_estimate_or_error(
     include_arrears: bool = False,
     bill_scope: str = "month",
     extras: list | None = None,
+    old_months: list | None = None,
+    merge_months: bool = False,
+    plan_kind: str = "",
+    period_from=None,
+    period_to=None,
+    connection_id: str = "",
+    line_text: list | None = None,
 ):
     denied = _require_estimate_admin(request)
     if denied is not None:
@@ -3655,6 +4072,13 @@ def _customer_estimate_or_error(
             include_arrears=include_arrears,
             bill_scope=bill_scope,
             extras=extras,
+            old_months=old_months,
+            merge_months=merge_months,
+            plan_kind=plan_kind,
+            period_from=period_from,
+            period_to=period_to,
+            connection_id=connection_id,
+            line_text=line_text,
         )
     if estimate is None:
         return None, _render(request, "not_found.html", what="Customer")
@@ -3663,10 +4087,51 @@ def _customer_estimate_or_error(
 
 @router.get("/customers/{customer_id}/estimate", response_class=HTMLResponse)
 def customer_estimate_ask(request: Request, customer_id: int):
-    estimate, error = _customer_estimate_or_error(request, customer_id)
+    qp = request.query_params
+    restore = any(
+        key in qp
+        for key in (
+            "kind",
+            "date",
+            "scope",
+            "bank",
+            "ptype",
+            "pfrom",
+            "pto",
+            "pconn",
+            "omonth",
+            "ofrom",
+            "xname",
+            "merge",
+            "lpart",
+            "ldesc",
+        )
+    )
+    if restore:
+        estimate, error = _customer_estimate_or_error(
+            request,
+            customer_id,
+            include_bank=_truthy_flag(qp.get("bank") or ""),
+            kind=qp.get("kind") or "invoice",
+            date_mode=qp.get("date") or "today",
+            bill_scope=qp.get("scope") or "month",
+            extras=_extra_particulars(request),
+            old_months=_old_months(request),
+            merge_months=customer_estimate.parse_merge_months(qp.get("merge")),
+            **_estimate_plan_opts(request),
+        )
+    else:
+        estimate, error = _customer_estimate_or_error(request, customer_id)
     if error is not None:
         return error
-    return _render(request, "customer_estimate.html", estimate=estimate)
+    return _render(
+        request,
+        "customer_estimate.html",
+        estimate=estimate,
+        extra_rows=customer_estimate.extras_form_rows(estimate.get("extra_lines")),
+        old_month_rows=customer_estimate.old_months_form_rows(estimate.get("old_months")),
+        form_restored=restore,
+    )
 
 
 @router.get("/customers/{customer_id}/estimate/print", response_class=HTMLResponse)
@@ -3678,8 +4143,12 @@ def customer_estimate_print(
     date: str = "today",
     arrears: str = "",
     scope: str = "",
+    merge: str = "",
 ):
     include_bank = _truthy_flag(bank)
+    pay_error = _save_operator_payment(request.query_params)
+    if pay_error:
+        return _redirect(f"/customers/{customer_id}/estimate", flash=pay_error, level="err")
     estimate, error = _customer_estimate_or_error(
         request,
         customer_id,
@@ -3689,6 +4158,9 @@ def customer_estimate_print(
         include_arrears=_truthy_flag(arrears),
         bill_scope=scope,
         extras=_extra_particulars(request),
+        old_months=_old_months(request),
+        merge_months=customer_estimate.parse_merge_months(merge),
+        **_estimate_plan_opts(request),
     )
     if error is not None:
         return error
@@ -3721,8 +4193,12 @@ async def customer_estimate_pdf(
     date: str = "today",
     arrears: str = "",
     scope: str = "",
+    merge: str = "",
 ):
     include_bank = _truthy_flag(bank)
+    pay_error = _save_operator_payment(request.query_params)
+    if pay_error:
+        return _redirect(f"/customers/{customer_id}/estimate", flash=pay_error, level="err")
     estimate, error = _customer_estimate_or_error(
         request,
         customer_id,
@@ -3732,6 +4208,9 @@ async def customer_estimate_pdf(
         include_arrears=_truthy_flag(arrears),
         bill_scope=scope,
         extras=_extra_particulars(request),
+        old_months=_old_months(request),
+        merge_months=customer_estimate.parse_merge_months(merge),
+        **_estimate_plan_opts(request),
     )
     if error is not None:
         return error
@@ -3754,7 +4233,7 @@ def walkin_estimate_form(request: Request):
         form={
             "name": (request.query_params.get("name") or "").strip(),
             "phone": (request.query_params.get("phone") or "").strip(),
-            "service": (request.query_params.get("service") or "railtel").strip(),
+            "service": (request.query_params.get("service") or (enabled_providers()[0] if enabled_providers() else "railtel")).strip(),
             "amount": (request.query_params.get("amount") or "").strip(),
             "description": (request.query_params.get("description") or "").strip(),
             "address": (request.query_params.get("address") or "").strip(),
@@ -3786,6 +4265,9 @@ async def walkin_estimate_save(
     if not (name or "").strip():
         return _redirect("/estimates", flash="Enter the customer name for this estimate.", level="err")
     form = await request.form()
+    pay_error = _save_operator_payment(form)
+    if pay_error:
+        return _redirect("/estimates", flash=pay_error, level="err")
     extras = customer_estimate.parse_extra_particulars(
         form.getlist("xname"),
         form.getlist("xamt"),
@@ -4055,8 +4537,13 @@ def providers_page(request: Request):
         pending_counts = {
             p: len(job_queue.sweep_candidates(
                 conn, providers=p, stale_days=int(schedule["sync_schedule_stale_days"])))
-            for p in PROVIDERS
+            for p in enabled_providers(conn)
         }
+        from ..gtpl_credentials import gtpl_login_view
+        gtpl_login = gtpl_login_view()
+        leftover_providers = [
+            p for p in providers_with_connections(conn) if not provider_enabled(p, conn)
+        ]
     problems = {int(row["id"]): id_problem(row["provider"], row["upstream_id"] or "")
                 for row in broken}
     return _render(
@@ -4072,6 +4559,8 @@ def providers_page(request: Request):
         pending_counts=pending_counts,
         sweep_hours=range(24),
         providers_tab="overview",
+        gtpl_login=gtpl_login,
+        leftover_providers=leftover_providers,
     )
 
 
@@ -4182,21 +4671,50 @@ def sync_schedule_save(
     return _redirect("/providers", flash=f"Schedule saved and turned {state}.")
 
 
+@router.post("/providers/gtpl/credentials")
+async def gtpl_credentials_save(request: Request):
+    """Save GTPL dealer login fields. Does not open the GTPL portal."""
+    if not auth.can(request.state.agent, "providers"):
+        return _forbidden("Provider settings need the providers permission.")
+    if auth.agent_provider_scope(request.state.agent) == "hathway":
+        return _forbidden("The providers page is not available for Hathway-only agents.")
+    if not provider_enabled("gtpl"):
+        return _redirect("/settings/providers", flash=disabled_message("gtpl"), level="err")
+    form = await request.form()
+    from ..gtpl_credentials import save_gtpl_login
+
+    try:
+        save_gtpl_login(
+            portal_url=str(form.get("portal_url") or ""),
+            username=str(form.get("username") or ""),
+            password=str(form.get("password") or ""),
+            account_id=str(form.get("account_id") or ""),
+        )
+    except ValueError as exc:
+        return _redirect("/providers", flash=str(exc), level="err")
+    return _redirect("/providers", flash="GTPL login saved. Refresh wallet to sync the portal automatically.")
+
+
 @router.post("/providers/{provider}/{action}")
 def provider_action(request: Request, provider: str, action: str):
     provider = provider.strip().lower()
     action = action.strip().lower()
     if action not in ACCOUNT_ACTIONS.get(provider, ()):
         return _redirect("/providers", flash="Unknown provider action.", level="err")
+    if not provider_enabled(provider):
+        return _redirect("/providers", flash=disabled_message(provider), level="err")
     scope = auth.agent_provider_scope(request.state.agent)
     if scope and provider != scope:
         return _forbidden(f"{PROVIDER_LABELS.get(provider, provider)} is outside your access.")
 
-    with transaction() as conn:
-        job_id = job_queue.enqueue_provider_job(
-            conn, provider=provider, action=action, requested_by=_job_by(request)
-        )
-        busy_note = _exclusive_busy_note(conn, action, job_id)
+    try:
+        with transaction() as conn:
+            job_id = job_queue.enqueue_provider_job(
+                conn, provider=provider, action=action, requested_by=_job_by(request)
+            )
+            busy_note = _exclusive_busy_note(conn, action, job_id)
+    except ValueError as exc:
+        return _redirect("/providers", flash=str(exc), level="err")
     dest = "/providers/online" if action == "online" else "/providers"
     return _redirect(
         dest,
@@ -4300,6 +4818,8 @@ def job_operation(job_id: int, operation: str, next: str = Form("")):
     if handler is None:
         return _redirect("/jobs", flash="Unknown job operation.", level="err")
 
+    with connection() as conn:
+        job_row = repo.get_job(conn, job_id)
     with transaction() as conn:
         changed = handler(conn, job_id)
 
@@ -4308,6 +4828,36 @@ def job_operation(job_id: int, operation: str, next: str = Form("")):
                          level="err")
     verb = {"confirm": "confirmed and queued", "cancel": "cancelled", "retry": "queued again"}[operation]
     dest = f"/jobs/{job_id}" if operation == "confirm" else "/jobs"
+    paid_renew = bool(
+        job_row
+        and job_row.get("payment_id")
+        and job_row.get("customer_id")
+        and (job_row.get("action") or "") in ("renew", "activate")
+    )
+    later = bool(job_row and job_row.get("collect_later") and job_row.get("customer_id"))
+    watch = later or paid_renew
+    if watch and operation == "confirm":
+        dest = f"/customers/{int(job_row['customer_id'])}?watch_job={job_id}"
+        return _redirect(
+            dest,
+            flash=(
+                "Renewal approved. The confirmation will wait in WhatsApp confirmation when the portal renew succeeds."
+                if auth.is_admin(request.state.agent)
+                else "Renewal approved. Office WhatsApp will send the confirmation when the portal renew succeeds."
+            ),
+        )
+    if watch and operation == "cancel" and job_row.get("customer_id"):
+        dest = f"/customers/{int(job_row['customer_id'])}"
+        if paid_renew:
+            try:
+                from ..upstream.jobs import _auto_send_collect_renew_whatsapp
+
+                cancelled = dict(job_row)
+                cancelled["status"] = "cancelled"
+                _auto_send_collect_renew_whatsapp(cancelled)
+            except Exception:
+                pass
+        return _redirect(_safe_next(next, dest), flash=f"Job #{job_id} cancelled.")
     return _redirect(_safe_next(next, dest), flash=f"Job #{job_id} {verb}.")
 
 
@@ -4502,7 +5052,7 @@ def payments_list(request: Request):
         stats=stats,
         is_admin=is_admin,
         provider=provider,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         agents=agents,
         agent_id=agent_id,
         filter_qs="".join(f"&{k}={v}" for k, v in filter_params.items() if v),
@@ -4828,22 +5378,10 @@ def complaint_fix(
             lng=coords[1] if coords else None,
             loc_accuracy=acc,
         )
-    from ..whatsapp_notify import complaint_whatsapp_primary_url
-
-    wa_url = complaint_whatsapp_primary_url(
-        complaint_id,
-        assigned_agent_id=int(agent_id) if agent_id else None,
-        event="fixed",
-        actor_agent_id=int(agent_id) if agent_id else None,
-    ) or ""
-    flash = f"Marked fixed by {actor}."
-    if wa_url:
-        flash += " WhatsApp is opening on this phone to tell the customer."
+    flash = f"Marked fixed by {actor}. Office will send the completion WhatsApp to the customer."
     return _redirect(
-        "/complaints",
+        f"/complaints#complaint-{complaint_id}",
         flash=flash,
-        whatsapp_url=wa_url,
-        open_whatsapp=bool(wa_url),
     )
 
 
@@ -4890,6 +5428,9 @@ def packages_list(request: Request):
     query = params.get("q", "")
     provider = params.get("provider", "")
     export = wants_csv(request)
+    allowed = enabled_providers()
+    if provider and provider not in allowed:
+        provider = ""
 
     with connection() as conn:
         rows = repo.list_packages(
@@ -4898,8 +5439,9 @@ def packages_list(request: Request):
             query=query,
             in_use=in_use,
             limit=None if export else PACKAGE_LIST_LIMIT,
+            providers=allowed,
         )
-        counts = repo.count_packages(conn)
+        counts = repo.count_packages(conn, allowed)
 
     if export:
         return list_exports.packages_csv(rows)
@@ -4911,7 +5453,7 @@ def packages_list(request: Request):
         view=view,
         provider=provider,
         q=query,
-        providers=PROVIDERS,
+        providers=filter_providers(),
         truncated=len(rows) >= PACKAGE_LIST_LIMIT,
         limit=PACKAGE_LIST_LIMIT,
         export_href=export_url("/packages", q=query, provider=provider, view=view),
@@ -4928,6 +5470,8 @@ def package_create(
     notes: str = Form(""),
 ):
     provider = provider.strip().lower()
+    if not provider_enabled(provider):
+        return _redirect("/packages", flash=disabled_message(provider), level="err")
     plan_name = name.strip()
     price_paise = to_paise(price)
     validity = int(validity_days) if validity_days.strip().isdigit() else 0
@@ -5247,8 +5791,102 @@ def activity_page(request: Request):
 def settings_home(request: Request):
     dest = "/settings/agents" if auth.can(request.state.agent, "agents") else "/settings/bix"
     if not auth.can(request.state.agent, "agents") and not auth.can(request.state.agent, "bix_sync"):
+        if auth.is_admin(request.state.agent):
+            return RedirectResponse("/settings/providers", status_code=303)
         return _forbidden()
     return RedirectResponse(dest, status_code=303)
+
+
+@router.get("/settings/providers", response_class=HTMLResponse)
+def settings_providers_page(request: Request):
+    if not auth.is_admin(request.state.agent):
+        return _forbidden("Only an admin can choose which providers this operator uses.")
+    with connection() as conn:
+        enabled = set(enabled_providers(conn))
+        present = set(providers_with_connections(conn))
+    from ..operator_profile import is_operator_instance
+
+    modules = MODULES
+    if is_operator_instance():
+        modules = tuple(module for module in MODULES if module["key"] in enabled)
+    return _render(
+        request,
+        "settings_providers.html",
+        settings_tab="providers",
+        modules=modules,
+        enabled=enabled,
+        present=present,
+    )
+
+
+@router.post("/settings/providers")
+async def settings_providers_save(request: Request):
+    if not auth.is_admin(request.state.agent):
+        return _forbidden("Only an admin can choose which providers this operator uses.")
+    form = await request.form()
+    chosen = [str(value) for value in form.getlist("provider")]
+    try:
+        with transaction() as conn:
+            enabled = save_enabled_providers(conn, chosen)
+            labels = ", ".join(
+                next(module["label"] for module in MODULES if module["key"] == key)
+                for key in enabled
+            ) or "none"
+            log_activity(
+                conn,
+                "providers_enabled",
+                f"Enabled providers set to {labels}",
+                actor=auth.job_requested_by(request.state.agent),
+            )
+    except ValueError as exc:
+        return _redirect("/settings/providers", flash=str(exc), level="err")
+    return _redirect("/settings/providers", flash=f"Providers saved: {labels}.")
+
+
+@router.get("/settings/features", response_class=HTMLResponse)
+def settings_features_page(request: Request):
+    if not auth.is_admin(request.state.agent):
+        return _forbidden("Only an admin can turn platform features on or off.")
+    from ..operator_profile import is_operator_instance
+    from ..platform_features import FEATURES, enabled_features, feature_groups
+
+    if not is_operator_instance():
+        return _redirect("/settings/providers", flash="VK Digital keeps every platform feature on.")
+    with connection() as conn:
+        enabled = set(enabled_features(conn))
+    return _render(
+        request,
+        "settings_features.html",
+        settings_tab="features",
+        features=FEATURES,
+        feature_groups=feature_groups(),
+        enabled=enabled,
+    )
+
+
+@router.post("/settings/features")
+async def settings_features_save(request: Request):
+    if not auth.is_admin(request.state.agent):
+        return _forbidden("Only an admin can turn platform features on or off.")
+    from ..operator_profile import is_operator_instance
+    from ..platform_features import FEATURES, save_features
+
+    if not is_operator_instance():
+        return _redirect("/settings/providers", flash="VK Digital keeps every platform feature on.", level="err")
+    form = await request.form()
+    chosen = [str(value) for value in form.getlist("feature")]
+    with transaction() as conn:
+        enabled = save_features(conn, chosen)
+        labels = ", ".join(
+            next(item["label"] for item in FEATURES if item["key"] == key) for key in enabled
+        ) or "none"
+        log_activity(
+            conn,
+            "features_enabled",
+            f"Enabled features set to {labels}",
+            actor=auth.job_requested_by(request.state.agent),
+        )
+    return _redirect("/settings/features", flash=f"Features saved: {labels}.")
 
 
 @router.get("/settings/agents", response_class=HTMLResponse)

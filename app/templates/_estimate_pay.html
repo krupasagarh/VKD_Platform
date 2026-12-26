@@ -1,0 +1,54 @@
+<p style="margin:18px 0 8px;font-weight:650">How should they pay?</p>
+{% if is_operator_instance is defined and is_operator_instance() %}
+<div class="est-grid">
+  <div class="field">
+    <label for="est-bank-name">Bank account name</label>
+    <input id="est-bank-name" type="text" name="bank_name" value="{{ bank_name }}" placeholder="Name on the bank account">
+  </div>
+  <div class="field">
+    <label for="est-bank-account">Account number</label>
+    <input id="est-bank-account" type="text" name="bank_account" value="{{ bank_account }}" inputmode="numeric" placeholder="Account number">
+  </div>
+  <div class="field">
+    <label for="est-bank-ifsc">IFSC</label>
+    <input id="est-bank-ifsc" type="text" name="bank_ifsc" value="{{ bank_ifsc }}" placeholder="IFSC code">
+  </div>
+  <div class="field">
+    <label for="est-upi-id">PhonePe / UPI ID</label>
+    <input id="est-upi-id" type="text" name="upi_id" value="{{ upi_id }}" placeholder="name@ybl or mobile@upi">
+  </div>
+  <div class="field">
+    <label for="est-upi-name">PhonePe / UPI name</label>
+    <input id="est-upi-name" type="text" name="upi_name" value="{{ upi_name }}" placeholder="Name shown in the UPI app">
+  </div>
+</div>
+<p class="subtle" style="margin:0 0 10px">These payment details are saved for this network and printed on the estimate. They are not taken from any other operator.</p>
+{% endif %}
+<div class="est-bank">
+  <label>
+    <input type="radio" name="bank" value="1" {% if bank_required|default(true) %}required{% endif %} {% if form_bank == '1' %}checked{% endif %}>
+    <span>
+      <span class="est-bank-title">{% if is_operator_instance is defined and is_operator_instance() %}Bank account — no QR{% else %}Shimsha account — no QR{% endif %}</span>
+      <div class="subtle">
+        {% if is_operator_instance is defined and is_operator_instance() %}
+        Print the account number entered above.
+        {% else %}
+        Name: {{ bank_name }} · A/c {{ bank_account }} · IFSC {{ bank_ifsc }}
+        {% endif %}
+      </div>
+    </span>
+  </label>
+  <label>
+    <input type="radio" name="bank" value="0" {% if form_bank == '0' %}checked{% endif %}>
+    <span>
+      <span class="est-bank-title">PhonePe QR — no account number</span>
+      <div class="subtle">
+        {% if is_operator_instance is defined and is_operator_instance() %}
+        Print a QR from the PhonePe / UPI ID entered above.
+        {% else %}
+        UPI ID: {{ upi_id }} · {{ upi_name }}
+        {% endif %}
+      </div>
+    </span>
+  </label>
+</div>

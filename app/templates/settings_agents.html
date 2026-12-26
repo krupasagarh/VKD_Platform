@@ -32,7 +32,7 @@
 ] %}
 {% set default_perms = ['customers_view', 'payments', 'complaints', 'inventory'] %}
 {% set perm_total = permissions|length %}
-{% block title %}Agents · VK Platform{% endblock %}
+{% block title %}Agents · {{ brand_name() }}{% endblock %}
 
 {% macro hidden_identity(a, include_active=true) %}
   <input type="hidden" name="name" value="{{ a.name }}">

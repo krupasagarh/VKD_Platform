@@ -1,6 +1,6 @@
 {% extends "v2/base.html" %}
 {% set active = "home" %}
-{% block title %}WhatsApp confirmation · VK Digital{% endblock %}
+{% block title %}WhatsApp confirmation · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -9,7 +9,7 @@
     <div class="v2-header-main">
       <div class="v2-route">WhatsApp confirmation</div>
       <div class="v2-subline">
-        {{ rows|length }} renewal{{ "s" if rows|length != 1 else "" }} waiting to send
+        {{ rows|length }} confirmation{{ "s" if rows|length != 1 else "" }} waiting to send
       </div>
     </div>
   </div>
@@ -18,7 +18,7 @@
 
 {% block content %}
 <p class="v2-page-note">
-  These renewals finished while you were out. Send from this phone, or from the office laptop. Agents still send automatically from the laptop.
+  Send these yourself. Collect only uses the collected message. Renew only uses the renewal message. Collect and renew together uses one message with the amount collected and the renewal. Agents still send automatically from the office laptop.
 </p>
 
 {% if rows %}
@@ -33,13 +33,19 @@
           {{ provider_labels.get(item.provider, item.provider or "Service") }}
           {% if item.upstream_id %} · <span class="mono">{{ item.upstream_id }}</span>{% endif %}
         </div>
-        {% if item.package_name %}<div class="v2-muted" style="font-size:12px">{{ item.package_name }}</div>{% endif %}
+          {% if item.package_name %}<div class="v2-muted" style="font-size:12px">{{ item.package_name }}</div>{% endif %}
+          {% if item.amount_paise and not item.collect_later %}
+          <div class="v2-muted" style="font-size:12px">Collected ₹{{ item.amount_paise|rupees }}</div>
+          {% endif %}
       </div>
       <div class="v2-card-timing">
-        <div class="v2-timing-pill">{{ "Later" if item.collect_later else "Renewed" }}</div>
+        <div class="v2-timing-pill">{{ "Later" if item.collect_later else ("Paid + renewed" if item.send_kind == "payment_and_renewed" else ("Collected" if item.send_kind == "payment" else "Renewed")) }}</div>
         <div>{{ item.created_at|nice_datetime }}</div>
       </div>
     </div>
+    {% if item.wa_text %}
+    <div class="v2-muted" style="padding:0 12px 8px; white-space:pre-wrap; font-size:12px">{{ item.wa_text }}</div>
+    {% endif %}
     <div class="v2-card-foot v2-card-foot--actions">
       {% if item.phone and item.wa_url %}
       <div class="v2-action-bar">
@@ -67,7 +73,7 @@
 {% else %}
 <div class="v2-empty">
   <h2>All caught up</h2>
-  <p>No renewal confirmations waiting. New admin renews will land here after the job succeeds.</p>
+  <p>No confirmations waiting. Collect and renew lands here after the portal renew succeeds.</p>
 </div>
 {% endif %}
 {% endblock %}

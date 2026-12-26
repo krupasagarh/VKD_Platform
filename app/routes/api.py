@@ -224,7 +224,7 @@ def api_record_payment(request: Request, customer_id: int, body: PaymentIn):
         ledger = billing.customer_ledger(conn, customer_id)
 
     wa_url = None
-    if body.whatsapp:
+    if body.whatsapp and not job_id:
         if not auth.can(agent, "customer_whatsapp"):
             raise HTTPException(status_code=403, detail="WhatsApp not allowed")
         from ..messaging import payment_received_whatsapp_url
@@ -246,7 +246,7 @@ def api_record_payment(request: Request, customer_id: int, body: PaymentIn):
                 providers_csv=None if provider else (cust["providers"] or None),
                 amount_paise=to_paise(body.amount),
                 remaining_paise=int(ledger["net_due_paise"] or 0),
-                renew_queued=bool(job_id),
+                renew_queued=False,
             )
 
     return {
@@ -277,6 +277,11 @@ def api_create_job(request: Request, connection_id: int, body: JobIn):
                 status_code=400,
                 detail=f"{row['provider']} does not support action '{body.action}'",
             )
+        if body.action == "change_package":
+            raise HTTPException(
+                status_code=400,
+                detail="Choose the new GTPL package on the customer page.",
+            )
         needs = (not body.auto_confirm) and row["provider"] not in ("iptv", "ott")
         try:
             job_id = job_queue.enqueue_job(
@@ -289,6 +294,116 @@ def api_create_job(request: Request, connection_id: int, body: JobIn):
         except job_queue.RenewNotAllowed as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"job_id": job_id, "status": "awaiting_confirm" if needs else "queued"}
+
+
+@router.get("/jobs/{job_id}")
+def api_job_status(request: Request, job_id: int):
+    agent = _require(request, "portal_actions")
+    from ..messaging import (
+        payment_and_renewed_whatsapp_url,
+        payment_received_whatsapp_url,
+        renewed_whatsapp_url,
+    )
+    from ..whatsapp_notify import pending_wa_confirm_id_for_job
+
+    with connection() as conn:
+        job = repo.get_job(conn, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        customer = None
+        if job.get("customer_id"):
+            customer = repo.get_customer(conn, int(job["customer_id"]))
+            if customer is not None and not auth.customer_accessible(conn, agent, customer):
+                raise HTTPException(status_code=403, detail="Customer outside access")
+        collect_later = bool(job.get("collect_later"))
+        payment_id = job.get("payment_id")
+        wa_mode = (job.get("wa_mode") or "").strip().lower()
+        phone_wa = collect_later or (
+            bool(payment_id) and wa_mode in {"", "phone"}
+        )
+        wa_url = ""
+        wa_confirm_id = None
+        status = job.get("status") or ""
+        if (
+            phone_wa
+            and status in {"done", "failed", "cancelled"}
+            and (job.get("action") or "") in ("renew", "activate")
+            and auth.is_admin(agent)
+            and auth.can(agent, "customer_whatsapp")
+            and customer is not None
+        ):
+            if payment_id and status == "done":
+                amount = None
+                pay = conn.execute(
+                    "SELECT amount_paise FROM payments WHERE id = ?",
+                    (int(payment_id),),
+                ).fetchone()
+                if pay is not None:
+                    amount = int(pay["amount_paise"] or 0)
+                wa_url = (
+                    payment_and_renewed_whatsapp_url(
+                        customer["name"],
+                        customer["phone"],
+                        job.get("provider"),
+                        amount_paise=amount,
+                    )
+                    or ""
+                )
+            elif payment_id and status in {"failed", "cancelled"}:
+                amount = None
+                pay = conn.execute(
+                    "SELECT amount_paise FROM payments WHERE id = ?",
+                    (int(payment_id),),
+                ).fetchone()
+                if pay is not None:
+                    amount = int(pay["amount_paise"] or 0)
+                wa_url = (
+                    payment_received_whatsapp_url(
+                        customer["name"],
+                        customer["phone"],
+                        job.get("provider"),
+                        amount_paise=amount,
+                    )
+                    or ""
+                )
+            elif collect_later and status == "done":
+                wa_url = (
+                    renewed_whatsapp_url(
+                        customer["name"],
+                        customer["phone"],
+                        job.get("provider"),
+                        connection_id=job.get("connection_id"),
+                        upstream_id=job.get("upstream_id"),
+                    )
+                    or ""
+                )
+            wa_confirm_id = pending_wa_confirm_id_for_job(conn, job_id)
+    return {
+        "job_id": job_id,
+        "status": job.get("status") or "",
+        "action": job.get("action") or "",
+        "collect_later": collect_later,
+        "payment_id": payment_id,
+        "wa_mode": wa_mode,
+        "customer_id": job.get("customer_id"),
+        "error": job.get("error") or "",
+        "wa_url": wa_url,
+        "wa_confirm_id": wa_confirm_id,
+    }
+
+
+@router.post("/jobs/{job_id}/renewed-whatsapp-opened")
+def api_renewed_whatsapp_opened(request: Request, job_id: int):
+    agent = _require(request, "customer_whatsapp")
+    from ..whatsapp_notify import mark_wa_confirm, pending_wa_confirm_id_for_job
+
+    if not auth.is_admin(agent):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    with transaction() as conn:
+        item_id = pending_wa_confirm_id_for_job(conn, job_id)
+        if item_id:
+            mark_wa_confirm(conn, item_id, "phone")
+    return {"ok": True, "job_id": job_id}
 
 
 @router.post("/jobs/{job_id}/otp")

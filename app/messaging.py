@@ -308,10 +308,55 @@ def _safe_name(name: str | None) -> str:
     return (name or "Customer").strip() or "Customer"
 
 
+_RENEWED_ID_SKIP = {"iptv", "ott"}
+
+
+def renewed_connection_id_text(
+    provider: str | None, upstream_id: str | None
+) -> str:
+    """Hathway STB / Railtel ID for the renewed WhatsApp. ANT and SmartPlay IDs are phones."""
+    key = (provider or "").strip().lower()
+    uid = (upstream_id or "").strip()
+    if not uid or key in _RENEWED_ID_SKIP:
+        return ""
+    if key == "hathway":
+        return f"STB: {uid}"
+    if key == "railtel":
+        return f"Railtel ID: {uid}"
+    return uid
+
+
+def _renewed_connection_lookup(
+    connection_id: int | None,
+) -> tuple[str, str]:
+    if not connection_id:
+        return "", ""
+    from .db import connection
+
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT provider, upstream_id FROM connections WHERE id = ?",
+            (int(connection_id),),
+        ).fetchone()
+    if not row:
+        return "", ""
+    return (row["provider"] or "").strip(), (row["upstream_id"] or "").strip()
+
+
 def renewed_whatsapp_text(
-    name: str | None, provider: str | None = None, *, providers_csv: str | None = None
+    name: str | None,
+    provider: str | None = None,
+    *,
+    providers_csv: str | None = None,
+    connection_id: int | None = None,
+    upstream_id: str | None = None,
 ) -> str:
     """Auto-sent after a portal renew succeeds."""
+    looked_provider, looked_upstream = _renewed_connection_lookup(connection_id)
+    if not (provider or "").strip() and looked_provider:
+        provider = looked_provider
+    if not (upstream_id or "").strip() and looked_upstream:
+        upstream_id = looked_upstream
     key = (provider or "").strip().lower()
     if not key and (providers_csv or "").strip().lower() == "railtel":
         key = "railtel"
@@ -330,6 +375,35 @@ def renewed_whatsapp_text(
             name=_safe_name(name),
             service=service_label(provider, providers_csv=providers_csv),
             up_line=up_line,
+            connection_id=renewed_connection_id_text(provider, upstream_id),
+        ),
+        provider,
+        providers_csv,
+    )
+
+
+def payment_and_renewed_whatsapp_text(
+    name: str | None,
+    provider: str | None = None,
+    *,
+    providers_csv: str | None = None,
+    amount_paise: int | None = None,
+) -> str:
+    """One confirmation after Collect and a successful portal renew."""
+    from .money import fmt_rupees
+
+    from .brand import with_preview
+
+    if amount_paise is not None and int(amount_paise) > 0:
+        amount = f"₹{fmt_rupees(amount_paise)}"
+    else:
+        amount = "your payment"
+    return with_preview(
+        wa_templates.render(
+            "payment_and_renewed",
+            name=_safe_name(name),
+            service=service_label(provider, providers_csv=providers_csv),
+            amount=amount,
         ),
         provider,
         providers_csv,
@@ -504,10 +578,8 @@ def google_review_whatsapp_text(
 
     with connection() as conn:
         review_url = google_review_url(conn)
-    key = wa_templates.resolve_customer_key(
-        "google_review",
-        hathway=_provider_is_hathway(provider, providers_csv),
-    )
+    # Kannada first, then English, for every customer.
+    key = "google_review"
     return wa_templates.render(
         key,
         name=_safe_name(name),
@@ -553,10 +625,62 @@ def renewed_whatsapp_url(
     phone: str | None,
     provider: str | None = None,
     providers_csv: str | None = None,
+    *,
+    connection_id: int | None = None,
+    upstream_id: str | None = None,
 ) -> str | None:
     return whatsapp_text_url(
-        phone, renewed_whatsapp_text(name, provider, providers_csv=providers_csv)
+        phone,
+        renewed_whatsapp_text(
+            name,
+            provider,
+            providers_csv=providers_csv,
+            connection_id=connection_id,
+            upstream_id=upstream_id,
+        ),
     )
+
+
+def confirm_queue_kind(item: dict) -> str:
+    """Message kind for the operation that actually finished."""
+    kind = (item.get("kind") or "renewed").strip().lower() or "renewed"
+    if item.get("collect_later"):
+        return "renewed"
+    if kind == "payment":
+        return "payment"
+    if kind == "payment_and_renewed" or item.get("payment_id"):
+        return "payment_and_renewed"
+    return "renewed"
+
+
+def confirm_queue_whatsapp_text(item: dict) -> str:
+    """Customer text for a WhatsApp Confirmation row."""
+    kind = confirm_queue_kind(item)
+    name = item.get("customer_name")
+    provider = item.get("provider")
+    csv = item.get("providers")
+    amount = item.get("amount_paise")
+    amount_paise = int(amount) if amount is not None else None
+    if kind == "payment_and_renewed":
+        return payment_and_renewed_whatsapp_text(
+            name, provider, providers_csv=csv, amount_paise=amount_paise
+        )
+    if kind == "payment":
+        return payment_received_whatsapp_text(
+            name, provider, providers_csv=csv, amount_paise=amount_paise
+        )
+    return renewed_whatsapp_text(
+        name,
+        provider,
+        providers_csv=csv,
+        connection_id=item.get("connection_id"),
+        upstream_id=item.get("upstream_id"),
+    )
+
+
+def confirm_queue_whatsapp_url(item: dict) -> str | None:
+    """Phone link for a WhatsApp Confirmation row."""
+    return whatsapp_text_url(item.get("phone"), confirm_queue_whatsapp_text(item))
 
 
 def balance_reminder_whatsapp_text(
@@ -599,6 +723,25 @@ def balance_reminder_whatsapp_url(
     return whatsapp_text_url(
         phone,
         balance_reminder_whatsapp_text(name, int(due_paise), provider, providers_csv=providers_csv),
+    )
+
+
+def payment_and_renewed_whatsapp_url(
+    name: str | None,
+    phone: str | None,
+    provider: str | None = None,
+    providers_csv: str | None = None,
+    *,
+    amount_paise: int | None = None,
+) -> str | None:
+    return whatsapp_text_url(
+        phone,
+        payment_and_renewed_whatsapp_text(
+            name,
+            provider,
+            providers_csv=providers_csv,
+            amount_paise=amount_paise,
+        ),
     )
 
 
@@ -677,6 +820,50 @@ def _complaint_customer_line(
     )
 
 
+def complaint_customer_id(cust: dict | None) -> str:
+    """Railtel login, STB, or the saved customer code."""
+    if not cust:
+        return ""
+    return (
+        (cust.get("upstream_id") or "").strip()
+        or (cust.get("code") or "").strip()
+        or (str(cust.get("id") or "").strip())
+    )
+
+
+def complaint_customers_block(
+    customers: list[dict],
+    *,
+    complaint_title: str | None = None,
+    raised_at: str | None = None,
+) -> str:
+    """One block per impacted customer, with ID and phone, for technician WhatsApp."""
+    lines: list[str] = []
+    many = len(customers) > 1
+    if many:
+        lines.append(f"Customers ({len(customers)}):")
+    for i, cust in enumerate(customers, start=1):
+        name = (cust.get("name") or "Customer").strip() or "Customer"
+        lines.append(f"{i}. {name}" if many else f"Customer Name: {name}")
+        cid = complaint_customer_id(cust)
+        if cid:
+            lines.append(f"Customer ID: {cid}")
+        phone = (cust.get("phone") or "").strip()
+        if phone:
+            lines.append(f"Phone: {phone}")
+        if many and i != len(customers):
+            lines.append("")
+    title = (complaint_title or "").strip()
+    if title:
+        if lines:
+            lines.append("")
+        lines.append(f"Complaint: {title}")
+    raised = complaint_time_text(raised_at)
+    if raised:
+        lines.append(f"Raised: {raised}")
+    return "\n".join(lines)
+
+
 def complaint_whatsapp_text(
     event: str,
     *,
@@ -697,11 +884,12 @@ def complaint_whatsapp_text(
     for_agent: bool = False,
     raised_at: str | None = None,
     fixed_at: str | None = None,
+    customer_block: str | None = None,
 ) -> str:
     """Plain-text alert for technicians / assigned agents."""
     event = (event or "").strip().lower()
     title = (title or "Complaint").strip() or "Complaint"
-    customer_block = _complaint_customer_line(
+    customer_block = (customer_block or "").strip() or _complaint_customer_line(
         customer_name=customer_name,
         customer_code=customer_code,
         customer_phone=customer_phone,

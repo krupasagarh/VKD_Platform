@@ -1,12 +1,15 @@
 {% from "_wa_icon.html" import wa_icon %}
-{% macro complaint_whatsapp_menu(complaint_id, assigned_agent_id=None, compact=false) %}
-{% set links = complaint_whatsapp_links(complaint_id, assigned_agent_id) %}
+{% macro complaint_whatsapp_menu(complaint_id, assigned_agent_id=None, compact=false, event=None, allow_customer_fixed=true) %}
+{% set links = complaint_whatsapp_links(complaint_id, assigned_agent_id, event, allow_customer_fixed) %}
 {% if links %}
 <details class="wa-menu wa-menu-alert{% if compact %} wa-menu-compact wa-menu-icon{% endif %}">
   <summary class="wa-menu-toggle" title="WhatsApp on this phone — customer, technician, or group"{% if compact %} aria-label="WhatsApp this phone"{% endif %}>
     {{ wa_icon(16) }}{% if not compact %} WhatsApp{% endif %}
   </summary>
   <div class="wa-menu-list">
+    {% if links | length > 3 %}
+    <div class="wa-menu-note">Scroll to see every customer. WhatsApp opens one chat at a time.</div>
+    {% endif %}
     {% for link in links %}
     <a class="wa-menu-item" href="{{ link.url }}" title="{{ link.hint }}">
       <span class="wa-menu-item-label">{{ link.label }}</span>

@@ -73,7 +73,7 @@
     <div class="v2-fact">
       <div class="v2-fact-label">Connections</div>
       <div class="v2-fact-value">
-        {{ provider_connection_tags(item, provider_labels, compact=true, next_url=next_url, allow_check=can('portal_actions'), only_provider=only_provider) }}
+        {{ provider_connection_tags(item, provider_labels, compact=true, next_url=next_url, allow_check=can('portal_actions') and feature_on('connection_check'), only_provider=only_provider) }}
       </div>
     </div>
   </div>

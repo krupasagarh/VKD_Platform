@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "customers" %}
-{% block title %}New customer · VK Platform{% endblock %}
+{% block title %}New customer · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -16,8 +16,8 @@
       <div class="field"><label>Phone</label><input type="text" name="phone" inputmode="numeric"></div>
       <div class="field"><label>Alternate phone</label><input type="text" name="alt_phone"></div>
       <div class="field"><label>Locality</label><input type="text" name="sub_area" placeholder="e.g. CN Road, BH Road" list="locality-options"></div>
-      <div class="field"><label>Area / town</label><input type="text" name="area" value="Tiptur"></div>
-      <div class="field"><label>Pincode</label><input type="text" name="pincode" value="572201"></div>
+      <div class="field"><label>Area / town</label><input type="text" name="area" value="{{ default_town() }}"></div>
+      <div class="field"><label>Pincode</label><input type="text" name="pincode" value="{{ default_pincode() }}"></div>
       <div class="field"><label>Email</label><input type="email" name="email"></div>
     </div>
     <div class="field"><label>Address</label><textarea name="address"></textarea></div>

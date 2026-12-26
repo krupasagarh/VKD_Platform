@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="{% if field_duty_on %}#14532d{% else %}#0a0a0a{% endif %}">
-  <title>{% block title %}VK Digital{% endblock %}</title>
-  <link rel="stylesheet" href="/static/v2/app.css?v=kalp1">
-  <link rel="icon" href="/static/favicon.png?v=1">
+  <title>{% block title %}{{ brand_name() }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/v2/app.css?v=gtpl-renew">
+  <link rel="icon" href="{{ brand_icon_url() }}">
   <style>
     .v2-action-bar { display: flex; align-items: stretch; gap: 6px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
     .v2-action-bar .v2-inline-form { display: flex; margin: 0; min-width: 0; }
@@ -77,22 +77,22 @@
       {% set rj = running_jobs[0] %}
       <a class="v2-led v2-led-renew" href="/jobs/{{ rj.id }}" title="Renewal / job in process"></a>
       {% endif %}
-      {% if nav.wa_confirms %}<a class="v2-led v2-led-wa" href="/v2/wa-confirmations" title="WhatsApp confirmation waiting"></a>{% endif %}
-      {% if nav.expiry_reminders %}<a class="v2-led v2-led-wa" href="/v2/expiry-reminders" title="Expiry reminders waiting"></a>{% endif %}
-      {% if nav.complaints_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
+      {% if feature_on('wa_confirm') and nav.wa_confirms %}<a class="v2-led v2-led-wa" href="/v2/wa-confirmations" title="WhatsApp confirmation waiting"></a>{% endif %}
+      {% if feature_on('expiry_reminders') and nav.expiry_reminders %}<a class="v2-led v2-led-wa" href="/v2/expiry-reminders" title="Expiry reminders waiting"></a>{% endif %}
+      {% if feature_on('complaints') and nav.complaints_open %}<span class="v2-led v2-led-complaint" title="Unsolved complaints"></span>{% endif %}
       {% if nav.complaints_fixed_new %}<span class="v2-led v2-led-fixed" title="Complaint just solved"></span>{% endif %}
     </span>
     {% include "_field_duty_toggle.html" %}
   </div>
   {% endif %}
 
-  {% if railtel_portal_override == 'speedfirst' and can('providers') %}
+  {% if railtel_portal_override == 'speedfirst' and can('providers') and not (is_operator_instance is defined and is_operator_instance()) %}
   <div class="v2-flash v2-flash-warn">
     <div>
       Speedfirst login is on for wallet / sync / online.
       <form class="inline-form" method="post" action="/settings/railtel-portal-override" style="display:inline">
         <input type="hidden" name="next" value="{{ request.url.path }}">
-        <button type="submit" class="v2-action" style="height:28px;min-height:28px;padding:0 10px;margin-left:6px">Back to VK Digital</button>
+        <button type="submit" class="v2-action" style="height:28px;min-height:28px;padding:0 10px;margin-left:6px">Back to {{ brand_name() }}</button>
       </form>
     </div>
   </div>
@@ -118,6 +118,7 @@
 {% include "v2/_nav.html" %}
 
 <script src="/static/field.js?v=waapp1"></script>
+<script src="/static/list_filters.js?v=1"></script>
 {% block extra_js %}{% endblock %}
 <script>
 (function () {

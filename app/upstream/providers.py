@@ -20,11 +20,12 @@ from typing import Callable
 from ..config import VK_AGENT_DIR, settings
 from ..money import fmt_date, fmt_datetime, parse_date
 
-PROVIDERS = ("railtel", "hathway", "iptv", "ott")
+PROVIDERS = ("railtel", "hathway", "gtpl", "iptv", "ott")
 
 PROVIDER_LABELS = {
     "railtel": "Railtel",
     "hathway": "Hathway",
+    "gtpl": "GTPL",
     "iptv": "ANT IPTV",
     "ott": "SmartPlay OTT",
 }
@@ -79,6 +80,7 @@ PROVIDER_LABELS_VIEW = ProviderLabelsView()
 PROVIDER_ACTIONS: dict[str, tuple[str, ...]] = {
     "railtel": ("renew", "status", "clear_session", "download_bill"),
     "hathway": ("renew", "status", "retrack", "deactivate", "activate", "remove_terminate"),
+    "gtpl": ("status", "activate", "suspend", "package_list", "change_package"),
     "iptv": ("renew", "status", "subscribe"),
     "ott": ("renew", "status"),
 }
@@ -87,6 +89,7 @@ PROVIDER_ACTIONS: dict[str, tuple[str, ...]] = {
 ACCOUNT_ACTIONS: dict[str, tuple[str, ...]] = {
     "railtel": ("wallet", "online", "sync"),
     "hathway": ("wallet",),
+    "gtpl": ("wallet",),
     "iptv": ("wallet",),
     "ott": ("wallet", "sync"),
 }
@@ -99,6 +102,9 @@ ACTION_LABELS = {
     "retrack": "Retrack",
     "deactivate": "Temporary deactivate",
     "activate": "Reactivate",
+    "suspend": "Suspend",
+    "package_list": "Read GTPL packages",
+    "change_package": "Change package",
     "remove_terminate": "Remove pack + terminate",
     "wallet": "Refresh wallet & counts",
     "online": "Refresh online list",
@@ -108,7 +114,7 @@ ACTION_LABELS = {
 }
 
 # Actions that change the customer's service and should be confirmed carefully.
-DESTRUCTIVE_ACTIONS = ("remove_terminate", "deactivate")
+DESTRUCTIVE_ACTIONS = ("remove_terminate", "deactivate", "suspend")
 
 # Portal answers that will read the same way however often we ask. Retrying these buys
 # nothing and costs a full login plus a CAPTCHA solve each time, so the job stops and
@@ -144,6 +150,7 @@ PERMANENT_ERROR_PATTERNS = (
     "insufficient",
     "lower than renewal",
     "recharge the partner wallet",
+    "is not enabled for this operator",
 )
 
 
@@ -199,6 +206,8 @@ HATHWAY_STB_RE = re.compile(r"^(N\d{11}|T\d{12})$", re.IGNORECASE)
 HATHWAY_HYBRID_PREFIX = "N722"  # Hybrid STBs — no separate T (VC) viewing card
 RAILTEL_ID_RE = re.compile(r"^ka\.[a-z0-9._-]+$", re.IGNORECASE)
 IPTV_PHONE_RE = re.compile(r"^\d{10}$")
+# GTPL operator search ids are digits; the portal may also show a longer STB serial.
+GTPL_ID_RE = re.compile(r"^(\d{6,16}|[0-9A-Z]{8,20})$", re.IGNORECASE)
 
 
 def is_hybrid_hathway_stb(upstream_id: str) -> bool:
@@ -284,6 +293,24 @@ def id_problem(provider: str, upstream_id: str) -> str | None:
         return (
             f"'{value}' does not look like a Railtel login (ka.username) or a "
             f"10-digit phone number. Fix the provider id before running portal actions."
+        )
+
+    if provider == "gtpl":
+        if GTPL_ID_RE.match(value):
+            return None
+        if HATHWAY_STB_RE.match(value):
+            return (
+                f"'{value}' is a Hathway set-top box number, not a GTPL id. "
+                f"Change this connection's provider to Hathway."
+            )
+        if RAILTEL_ID_RE.match(value):
+            return (
+                f"'{value}' is a Railtel login, not a GTPL id. "
+                f"Change this connection's provider to Railtel."
+            )
+        return (
+            f"'{value}' does not look like a GTPL STB, account, or serial number. "
+            f"Fix the provider id before running portal actions."
         )
 
     if provider in ("iptv", "ott"):
@@ -604,6 +631,14 @@ def wallet_summary(provider: str, raw: dict) -> dict:
             "total": _first_text(raw, "total"),
             "operator": _first_text(raw, "operator"),
         }
+    if provider == "gtpl":
+        return {
+            "wallet_balance": _first_text(raw, "wallet_balance"),
+            "active": _first_text(raw, "active", "active_count"),
+            "inactive": _first_text(raw, "inactive", "inactive_count"),
+            "total": _first_text(raw, "total", "total_count"),
+            "operator": _first_text(raw, "operator", "dealer_id"),
+        }
     return {
         "wallet_balance": _first_text(raw, "bss_account_balance"),
         "active": _first_text(raw, "active_subscribers"),
@@ -674,9 +709,61 @@ def _railtel_term_logins() -> set[str]:
     return {r["uid"] for r in rows}
 
 
-def _hathway_live(action: str, upstream_id: str, account_id: str | None) -> dict:
+def _is_hathway_bronze_30d(name: str) -> bool:
+    text = " ".join((name or "").split()).upper()
+    if not text:
+        return False
+    if "BRONZE KANNADA" in text or ("BRONZE" in text and " HD" in f" {text}"):
+        return False
+    return "HW KA BRONZE 30D" in text
+
+
+def _hathway_pack_hint(connection_id: int | None, upstream_id: str) -> str:
+    from ..db import connection
+
+    sql = (
+        "SELECT cn.hathway_pack_name, cn.upstream_plan_name, p.name AS package_name "
+        "FROM connections cn LEFT JOIN packages p ON p.id = cn.package_id "
+    )
+    with connection() as conn:
+        row = None
+        if connection_id:
+            row = conn.execute(sql + "WHERE cn.id = ?", (int(connection_id),)).fetchone()
+        if row is None and upstream_id:
+            row = conn.execute(
+                sql + "WHERE cn.provider = 'hathway' AND UPPER(cn.upstream_id) = ? LIMIT 1",
+                (upstream_id.strip().upper(),),
+            ).fetchone()
+    if row is None:
+        return ""
+    names = [
+        str(row["hathway_pack_name"] or "").strip(),
+        str(row["upstream_plan_name"] or "").strip(),
+        str(row["package_name"] or "").strip(),
+    ]
+    for name in names:
+        if _is_hathway_bronze_30d(name):
+            return "HW KA BRONZE 30d"
+    for name in names:
+        if name:
+            return name
+    return ""
+
+
+def _hathway_live(
+    action: str,
+    upstream_id: str,
+    account_id: str | None,
+    extras: dict | None = None,
+    connection_id: int | None = None,
+) -> dict:
     if action == "renew":
-        return _load("hathway_portal", "check_hathway_renew_stb")(upstream_id, account_id=account_id)
+        pack_name = str((extras or {}).get("pack_name") or "").strip() or _hathway_pack_hint(
+            connection_id, upstream_id
+        )
+        return _load("hathway_portal", "check_hathway_renew_stb")(
+            upstream_id, account_id=account_id, pack_name=pack_name or None
+        )
     if action == "status":
         return _load("hathway_portal", "check_hathway_portal")(upstream_id, account_id=account_id)
     if action == "retrack":
@@ -692,6 +779,45 @@ def _hathway_live(action: str, upstream_id: str, account_id: str | None) -> dict
     if action == "wallet":
         return _load("hathway_portal", "check_hathway_dashboard_stats")(account_id=account_id)
     raise UpstreamUnsupported(f"Hathway does not support action '{action}'")
+
+
+def _gtpl_live(
+    action: str,
+    upstream_id: str,
+    account_id: str | None,
+    extras: dict | None,
+) -> dict:
+    if action == "wallet":
+        from .gtpl_portal import check_gtpl_dashboard_stats
+
+        return check_gtpl_dashboard_stats(account_id=account_id, extras=extras or {})
+    if action == "status":
+        from .gtpl_portal import check_gtpl_portal
+
+        return check_gtpl_portal(upstream_id, account_id=account_id)
+    if action == "suspend":
+        from .gtpl_portal import check_gtpl_suspend
+
+        return check_gtpl_suspend(upstream_id, account_id=account_id)
+    if action == "activate":
+        from .gtpl_portal import check_gtpl_activate
+
+        return check_gtpl_activate(upstream_id, account_id=account_id)
+    if action == "package_list":
+        from .gtpl_portal import read_gtpl_change_packages
+
+        return read_gtpl_change_packages(upstream_id, account_id=account_id)
+    if action == "change_package":
+        from .gtpl_portal import change_gtpl_package
+
+        extras = extras or {}
+        return change_gtpl_package(
+            upstream_id,
+            str(extras.get("package_code") or ""),
+            str(extras.get("package_name") or ""),
+            account_id=account_id,
+        )
+    raise UpstreamUnsupported(f"GTPL does not support action '{action}'")
 
 
 def _iptv_live(action: str, upstream_id: str, account_id: str | None, extras: dict | None) -> dict:
@@ -828,6 +954,10 @@ def run_action(
 
     if provider not in PROVIDERS:
         raise UpstreamUnsupported(f"Unknown provider '{provider}'")
+    from ..provider_modules import disabled_message, provider_enabled
+
+    if not provider_enabled(provider):
+        raise UpstreamUnsupported(disabled_message(provider))
 
     is_account_action = action in ACCOUNT_ACTIONS.get(provider, ())
     if not is_account_action and action not in PROVIDER_ACTIONS[provider]:
@@ -843,18 +973,34 @@ def run_action(
             )
 
     if not settings.is_live and not (provider == "ott" and action == "sync"):
-        return _simulated(provider, action, upstream_id)
+        simulated = _simulated(provider, action, upstream_id)
+        if provider == "gtpl" and action == "change_package":
+            chosen = str((extras or {}).get("package_name") or "").strip()
+            simulated.plan_name = chosen
+            simulated.message = (
+                f"Simulated package change to {chosen}."
+                if chosen
+                else "Simulated package change — provider portal was not contacted."
+            )
+        elif provider == "gtpl" and action == "package_list":
+            simulated.message = "Simulated package list — provider portal was not contacted."
+            simulated.raw = {"simulated": True, "packages": []}
+        return simulated
 
     account_id = _account_for(provider, connection_id)
     try:
         if provider == "railtel":
             raw = _railtel_live(action, upstream_id, account_id, extras)
         elif provider == "hathway":
-            raw = _hathway_live(action, upstream_id, account_id)
+            raw = _hathway_live(action, upstream_id, account_id, extras, connection_id)
+        elif provider == "gtpl":
+            raw = _gtpl_live(action, upstream_id, account_id, extras)
         elif provider == "iptv":
             raw = _iptv_live(action, upstream_id, account_id, extras)
-        else:
+        elif provider == "ott":
             raw = _ott_live(action, upstream_id, account_id, extras)
+        else:
+            raise UpstreamUnsupported(f"No live adapter for provider '{provider}'")
     except UpstreamUnsupported:
         raise
     except Exception as exc:  # portal automation blew up mid-run

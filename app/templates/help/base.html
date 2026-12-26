@@ -7,7 +7,7 @@
   <div class="pay-header-inner help-header-inner">
     <div class="help-brandbar">
       <div class="help-brandbar-cell">
-        <img src="/static/logo-wordmark.png?v=2" alt="VK Digital" class="help-brand-logo">
+        <img src="{{ brand_logo_url() }}" alt="{{ brand_name() }}" class="help-brand-logo">
       </div>
       {% if brand != 'chooser' %}
       <span class="help-brandbar-div" aria-hidden="true"></span>
@@ -26,13 +26,13 @@
 
 {% block footer_brand %}
 {% if brand == 'hathway' %}
-<p class="help-footer-brand">VK DIGITAL — Authorised partner of Hathway in Tiptur.</p>
+<p class="help-footer-brand">{{ brand_name()|upper }} — Authorised partner of Hathway{% if brand_place() %} in {{ brand_place() }}{% endif %}.</p>
 <p class="help-footer-sub">Hathway — monthly postpaid cable TV</p>
 {% elif brand == 'chooser' %}
-<p class="help-footer-brand">VK DIGITAL — Tiptur</p>
+<p class="help-footer-brand">{{ brand_name()|upper }}{% if brand_place() %} — {{ brand_place() }}{% endif %}</p>
 <p class="help-footer-sub">Authorised partner of Railtel and Hathway</p>
 {% else %}
-<p class="help-footer-brand">VK DIGITAL — Authorised partner of Railtel in Tiptur.</p>
+<p class="help-footer-brand">{{ brand_name()|upper }} — Authorised partner of Railtel{% if brand_place() %} in {{ brand_place() }}{% endif %}.</p>
 <p class="help-footer-sub">Railtel — Government of India internet provider</p>
 {% endif %}
 {% endblock %}

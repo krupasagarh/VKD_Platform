@@ -2,7 +2,7 @@
 {% set cid = item.customer_id or item.id %}
 {% set name = item.customer_name or item.name %}
 {% set locality = item.sub_area or "" %}
-{% set town = item.area or "Tiptur" %}
+{% set town = item.area or default_town() %}
 {% set has_pin = item.lat and item.lng %}
 {% set maps_q = maps_search_url(name=name, sub_area=locality, area=town) %}
 <div class="area-cell">

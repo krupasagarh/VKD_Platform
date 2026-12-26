@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_feature_folds.html" import feature_folds %}
+{% set active = "settings" %}
+{% block title %}Features · {{ brand_name() }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Features</h1>
+    <div class="subtle">
+      Every generic and provider feature can be turned on or off for this network.
+      A feature left off at creation can be enabled here later.
+    </div>
+  </div>
+</div>
+
+{% include "_settings_tabs.html" %}
+
+<form method="post" action="/settings/features" class="card">
+  {{ feature_folds(feature_groups, enabled) }}
+  <div style="margin-top:14px">
+    <button class="btn btn-primary" type="submit">Save features</button>
+  </div>
+</form>
+{% endblock %}
+
+{% block extra_js %}
+<script src="/static/fold_count.js?v=1"></script>
+{% endblock %}

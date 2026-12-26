@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bill {{ bill.bill_no }} · VK Platform</title>
+  <title>Bill {{ bill.bill_no }} · {{ brand_name() }}</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -15,8 +15,8 @@
 <div class="receipt">
   <div style="display:flex; align-items:flex-start; gap:16px">
     <div>
-      <img src="/static/brand/vk-digital.png" alt="VK Digital" style="display:block;height:56px;width:auto">
-      <div style="color:#666; font-size:13px; margin-top:6px">Cable TV &amp; Broadband · Tiptur</div>
+      <img src="{{ brand_print_logo_url() }}" alt="{{ brand_name() }}" style="display:block;height:56px;width:auto">
+      <div style="color:#666; font-size:13px; margin-top:6px">{{ brand_tagline() }}</div>
     </div>
     <div style="margin-left:auto; text-align:right">
       <div style="font-weight:700">BILL</div>

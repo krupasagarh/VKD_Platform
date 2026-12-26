@@ -16,7 +16,7 @@
   'owner': 'Owner collected'
 }.get(view, 'All') %}
 {% set qs_core = (('view=' ~ view ~ '&') if view else '') ~ (('q=' ~ q|urlencode ~ '&') if q else '') ~ (('area=' ~ area|urlencode ~ '&') if area else '') %}
-{% block title %}Customers · VK Digital{% endblock %}
+{% block title %}Customers · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -43,7 +43,7 @@
     <button class="v2-cust-search-btn" type="submit">Search</button>
   </form>
 
-  <div class="v2-cust-row" role="tablist" aria-label="List">
+  <div class="v2-cust-row" role="tablist" aria-label="Show" data-filter-label="Show">
     <a href="/v2/customers{% if filter_q %}?{{ filter_q }}{% endif %}" class="v2-chip {% if not view %}on{% endif %}">All</a>
     <a href="/v2/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=due" class="v2-chip {% if view == 'due' %}on{% endif %}">Dues</a>
     <a href="/v2/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=expiring" class="v2-chip {% if view == 'expiring' %}on{% endif %}">Expiring</a>
@@ -53,30 +53,32 @@
     <a href="/v2/customers?{% if filter_q %}{{ filter_q }}&{% endif %}view=inactive" class="v2-chip {% if view in ('inactive', 'inactive_stb', 'terminated_stb') %}on{% endif %}">Inactive</a>
   </div>
 
-  {% if not fixed_provider %}
-  <div class="v2-cust-row" aria-label="Service">
-    <a href="/v2/customers?{{ qs_core }}" class="v2-chip {% if not provider %}on{% endif %}">All services</a>
-    <a href="/v2/customers?{{ qs_core }}provider=railtel" class="v2-chip {% if provider == 'railtel' %}on{% endif %}">Railtel</a>
-    <a href="/v2/customers?{{ qs_core }}provider=hathway" class="v2-chip {% if provider == 'hathway' %}on{% endif %}">Hathway</a>
-    <a href="/v2/customers?{{ qs_core }}provider=iptv" class="v2-chip {% if provider == 'iptv' %}on{% endif %}">IPTV</a>
-    <a href="/v2/customers?{{ qs_core }}provider=ott" class="v2-chip {% if provider == 'ott' %}on{% endif %}">OTT</a>
-  </div>
-  {% endif %}
-
-  {% if provider == 'railtel' %}
-  <div class="v2-cust-row v2-cust-row-dealers" aria-label="Railtel dealer">
-    <a href="/v2/customers?{% if dealer_filter_q %}{{ dealer_filter_q }}&{% endif %}{% if view %}view={{ view }}&{% endif %}provider=railtel" class="v2-chip {% if provider == 'railtel' and not railtel_account %}on{% endif %}">All dealers</a>
-    {% for dealer_id, dealer_name in railtel_dealers %}
-    <a href="/v2/customers?{% if dealer_filter_q %}{{ dealer_filter_q }}&{% endif %}{% if view %}view={{ view }}&{% endif %}provider=railtel&railtel_account={{ dealer_id }}" class="v2-chip {% if railtel_account == dealer_id %}on{% endif %}">{{ dealer_name }}</a>
-    {% endfor %}
-  </div>
-  {% endif %}
-
   <form class="v2-cust-more" method="get" action="/v2/customers">
     {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
     {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
-    {% if provider %}<input type="hidden" name="provider" value="{{ provider }}">{% endif %}
-    {% if railtel_account %}<input type="hidden" name="railtel_account" value="{{ railtel_account }}">{% endif %}
+    {% if fixed_provider %}<input type="hidden" name="provider" value="{{ fixed_provider }}">{% endif %}
+    {% if not fixed_provider %}
+    <label class="v2-cust-area">
+      Service
+      <select name="provider" onchange="this.form.submit()">
+        <option value="">All services</option>
+        {% for p in providers %}
+        <option value="{{ p }}" {% if provider == p %}selected{% endif %}>{{ provider_labels.get(p, p) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    {% if provider_on('railtel') and ((not fixed_provider and provider == 'railtel') or fixed_provider == 'railtel') and not (is_operator_instance is defined and is_operator_instance()) %}
+    <label class="v2-cust-area">
+      Dealer
+      <select name="railtel_account" onchange="this.form.submit()">
+        <option value="">All Railtel</option>
+        {% for dealer_id, dealer_name in railtel_dealers %}
+        <option value="{{ dealer_id }}" {% if railtel_account == dealer_id %}selected{% endif %}>{{ dealer_name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
     <label class="v2-cust-area">
       Area
       <select name="area" onchange="this.form.submit()">

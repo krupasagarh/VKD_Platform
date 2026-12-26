@@ -271,6 +271,10 @@ def send_whatsapp_document(
     """Attach a file in WhatsApp Web and press Send."""
     if not settings.whatsapp_web_auto_send:
         return {"ok": False, "error": "WhatsApp auto-send is disabled (WHATSAPP_WEB_AUTO_SEND=0)."}
+    from .platform_features import disabled_message, feature_enabled
+
+    if not feature_enabled("whatsapp"):
+        return {"ok": False, "error": disabled_message("whatsapp")}
 
     wa_phone = normalize_wa_phone(phone)
     if not wa_phone:
@@ -392,6 +396,10 @@ def send_whatsapp_text_to_target(target: str | None, text: str) -> dict:
     """Send text to a phone number or a saved WhatsApp chat name (e.g. a group)."""
     if not settings.whatsapp_web_auto_send:
         return {"ok": False, "error": "WhatsApp auto-send is disabled (WHATSAPP_WEB_AUTO_SEND=0)."}
+    from .platform_features import disabled_message, feature_enabled
+
+    if not feature_enabled("whatsapp"):
+        return {"ok": False, "error": disabled_message("whatsapp")}
 
     query = (target or "").strip()
     if not query:

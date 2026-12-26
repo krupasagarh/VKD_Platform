@@ -1,4 +1,4 @@
-"""Public Railtel / Hathway cards so WhatsApp can show a logo preview.
+"""Public Railtel / Hathway / GTPL cards so WhatsApp can show a logo preview.
 
 wa.me messages are text-only; WhatsApp picks up og:image from the first URL.
 """
@@ -7,9 +7,16 @@ from __future__ import annotations
 from html import escape
 
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from .config import settings
+from .operator_profile import (
+    brand_copy,
+    brand_name,
+    brand_place,
+    is_operator_instance,
+    operator_dir,
+)
 
 CARDS = {
     "railtel": {
@@ -28,6 +35,14 @@ CARDS = {
         "image": "/static/brand/hathway.png",
         "filename": "hathway.png",
     },
+    "gtpl": {
+        "title": "GTPL",
+        "tagline": "Digital Cable TV | Broadband",
+        "og_title": "GTPL · VK Digital",
+        "og_desc": "Authorised GTPL partner in Tiptur",
+        "image": "/static/brand/gtpl.png",
+        "filename": "gtpl.png",
+    },
 }
 
 router = APIRouter()
@@ -43,7 +58,11 @@ def google_review_url(conn=None) -> str:
         from .db import get_setting
 
         stored = (get_setting(conn, "google_review_url", "") or "").strip()
-    return stored or DEFAULT_GOOGLE_REVIEW_URL
+    if stored:
+        return stored
+    if is_operator_instance():
+        return ""
+    return DEFAULT_GOOGLE_REVIEW_URL
 
 
 def is_google_review_url(url: str) -> bool:
@@ -63,11 +82,17 @@ def is_google_review_url(url: str) -> bool:
 
 
 def public_base() -> str:
-    return (settings.public_base_url or "https://vkdigital.tipturbroadband.in").rstrip("/")
+    if settings.public_base_url:
+        return settings.public_base_url.rstrip("/")
+    if is_operator_instance():
+        from .operator_instances import operator_urls
+
+        return operator_urls(settings.port)["public"]
+    return "https://vkdigital.tipturbroadband.in"
 
 
 def preview_url(provider: str | None, providers_csv: str | None = None) -> str:
-    """Absolute /n/railtel or /n/hathway URL, or '' when there is no logo."""
+    """Absolute /n/railtel, /n/hathway, or /n/gtpl URL, or '' when there is no logo."""
     key = (provider or "").strip().lower()
     if key not in CARDS:
         parts = [
@@ -91,6 +116,26 @@ def with_preview(text: str, provider: str | None, providers_csv: str | None = No
     return f"{url}\n\n{body}"
 
 
+def _operator_image(name: str):
+    folder = operator_dir()
+    if folder is None:
+        return HTMLResponse("Not found", status_code=404)
+    path = folder / name
+    if not path.is_file():
+        return HTMLResponse("Not found", status_code=404)
+    return FileResponse(path, media_type="image/png")
+
+
+@router.get("/brand/logo")
+def operator_logo():
+    return _operator_image("logo.png")
+
+
+@router.get("/brand/icon")
+def operator_icon():
+    return _operator_image("icon.png")
+
+
 @router.get("/n/{slug}", response_class=HTMLResponse)
 def brand_card(slug: str):
     card = CARDS.get((slug or "").strip().lower())
@@ -101,8 +146,12 @@ def brand_card(slug: str):
     image = f"{base}{card['image']}"
     title = escape(card["title"])
     tagline = escape(card["tagline"])
-    og_title = escape(card["og_title"])
-    og_desc = escape(card["og_desc"])
+    og_title = escape(brand_copy(card["og_title"]))
+    og_desc = escape(brand_copy(card["og_desc"]))
+    place = brand_place()
+    footer = escape(brand_name())
+    if place:
+        footer = f"{footer} · authorised partner in {escape(place)}"
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en">
@@ -135,7 +184,7 @@ def brand_card(slug: str):
     <img src="{escape(card['image'])}" alt="{title}">
     <h1>{title}</h1>
     <p>{tagline}</p>
-    <p class="vk">VK Digital · authorised partner in Tiptur</p>
+    <p class="vk">{footer}</p>
   </div>
 </body>
 </html>"""

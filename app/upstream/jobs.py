@@ -161,6 +161,8 @@ def enqueue_job(
     quiet: bool = False,
     collect_later: bool = False,
     promise_date: str = "",
+    wa_mode: str = "",
+    payload: dict | None = None,
 ) -> int:
     row = conn.execute(
         "SELECT id, customer_id, provider, expiry_date FROM connections WHERE id = ?",
@@ -168,6 +170,20 @@ def enqueue_job(
     ).fetchone()
     if row is None:
         raise ValueError(f"Connection {connection_id} not found")
+
+    from ..provider_modules import disabled_message, provider_enabled
+    from ..platform_features import disabled_message as feature_disabled_message, feature_enabled
+
+    needed_feature = "connection_check" if action in {"status", "package_list"} else "portal"
+    if not feature_enabled(needed_feature, conn):
+        raise ValueError(feature_disabled_message(needed_feature))
+    if not provider_enabled(row["provider"] or "", conn):
+        raise ValueError(disabled_message(row["provider"] or ""))
+
+    if (row["provider"] or "").lower() == "gtpl" and action == "renew":
+        raise RenewNotAllowed("GTPL renew is not wired yet.")
+    if action == "change_package" and not str((payload or {}).get("package_code") or "").strip():
+        raise ValueError("Choose the new GTPL package before changing it.")
 
     if (row["provider"] or "").lower() == "railtel" and action == "renew":
         from ..railtel_sync import railtel_renew_block_reason_from_conn
@@ -177,7 +193,12 @@ def enqueue_job(
             raise RenewNotAllowed(reason)
 
     # ANT WhatsApp OTP and SmartPlay password login skip the extra confirm click.
-    if (row["provider"] or "").lower() in ("iptv", "ott"):
+    # Later and paid Collect still wait so the approval popup can be shown first.
+    if (
+        (row["provider"] or "").lower() in ("iptv", "ott")
+        and not collect_later
+        and not payment_id
+    ):
         needs_confirmation = False
 
     if action in ("renew", "activate", "status") and not quiet:
@@ -188,15 +209,29 @@ def enqueue_job(
             (connection_id, action, recent),
         ).fetchone()
         if open_job:
-            return int(open_job["id"])
+            job_id = int(open_job["id"])
+            if payment_id or (wa_mode or "").strip():
+                conn.execute(
+                    "UPDATE upstream_jobs SET "
+                    "payment_id = COALESCE(payment_id, ?), "
+                    "wa_mode = CASE WHEN ifnull(wa_mode, '') = '' THEN ? ELSE wa_mode END, "
+                    "updated_at = ? WHERE id = ?",
+                    (
+                        payment_id,
+                        (wa_mode or "").strip().lower(),
+                        now_iso(),
+                        job_id,
+                    ),
+                )
+            return job_id
 
     status = "awaiting_confirm" if needs_confirmation else "queued"
     stamp = now_iso()
     cursor = conn.execute(
         "INSERT INTO upstream_jobs(connection_id, customer_id, provider, action, status, "
         "priority, sweep_id, payment_id, attempts, max_attempts, requested_by, "
-        "scheduled_for, collect_later, promise_date, created_at, updated_at) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
+        "scheduled_for, collect_later, promise_date, wa_mode, payload_json, created_at, updated_at) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             connection_id,
             int(row["customer_id"]),
@@ -211,6 +246,8 @@ def enqueue_job(
             stamp,
             1 if collect_later else 0,
             (promise_date or "")[:10] if collect_later else "",
+            (wa_mode or "").strip().lower(),
+            json.dumps(payload or {}),
             stamp,
             stamp,
         ),
@@ -285,7 +322,12 @@ def enqueue_customer_status(
 
     job_ids: list[int] = []
     skipped: list[str] = []
+    from ..provider_modules import disabled_message, provider_enabled
+
     for row in rows:
+        if not provider_enabled(row["provider"] or "", conn):
+            skipped.append(f"{row['upstream_id'] or 'no id'}: {disabled_message(row['provider'] or '')}")
+            continue
         problem = id_problem(row["provider"], row["upstream_id"] or "")
         if problem:
             skipped.append(f"{row['upstream_id'] or 'no id'}: {problem}")
@@ -335,6 +377,13 @@ def enqueue_provider_job(
     """Queue a dealer-account job (wallet balance, STB counts) with no customer attached."""
     if action not in ACCOUNT_ACTIONS.get(provider, ()):
         raise ValueError(f"{provider} has no account action '{action}'")
+    from ..provider_modules import disabled_message, provider_enabled
+    from ..platform_features import disabled_message as feature_disabled_message, feature_enabled
+
+    if not feature_enabled("portal", conn):
+        raise ValueError(feature_disabled_message("portal"))
+    if not provider_enabled(provider, conn):
+        raise ValueError(disabled_message(provider))
 
     if (provider or "").lower() in ("iptv", "ott") or action in ("sync", "online"):
         needs_confirmation = False
@@ -494,12 +543,19 @@ def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str | None = None
 
 def _wanted_providers(providers: str | None) -> list[str]:
     """'both' stays Railtel + Hathway so a daily sweep never hits ANT or SmartPlay."""
+    from ..provider_modules import enabled_providers
+
+    enabled = set(enabled_providers())
     raw = (providers or "both").strip().lower()
     if raw in ("all", "all_three"):
-        return [p for p in PROVIDERS if p != "ott"]
-    if raw in ("both", ""):
-        return [p for p in PROVIDERS if p not in ("iptv", "ott")]
-    return [raw]
+        wanted = [p for p in PROVIDERS if p not in ("ott", "gtpl")]
+    elif raw in ("both", ""):
+        wanted = [p for p in PROVIDERS if p not in ("iptv", "ott", "gtpl")]
+    elif raw == "gtpl":
+        wanted = []
+    else:
+        wanted = [raw]
+    return [p for p in wanted if p in enabled]
 
 
 def sweep_candidates(
@@ -720,6 +776,7 @@ def claim_next_job() -> dict | None:
             "batch_json": row["batch_json"] if "batch_json" in row.keys() else None,
             "collect_later": bool(row["collect_later"]) if "collect_later" in row.keys() else False,
             "promise_date": (row["promise_date"] or "") if "promise_date" in row.keys() else "",
+            "wa_mode": (row["wa_mode"] or "") if "wa_mode" in row.keys() else "",
             "requested_by": (row["requested_by"] or "") if "requested_by" in row.keys() else "",
         }
 
@@ -787,6 +844,17 @@ def _finish_failure(job: dict, error: str) -> None:
             connection_id=job["connection_id"],
             meta_json=json.dumps({"job_id": job["id"], "error": error}),
         )
+    if (
+        not retryable
+        and job.get("payment_id")
+        and (job.get("action") or "") in ("renew", "activate")
+    ):
+        try:
+            failed = dict(job)
+            failed["status"] = "failed"
+            _auto_send_collect_renew_whatsapp(failed)
+        except Exception:  # noqa: BLE001
+            log.exception("Collect WhatsApp for failed job %s failed", job.get("id"))
 
 
 def _slim_job_result(result) -> dict:
@@ -1162,6 +1230,11 @@ def _apply_success(job: dict, result) -> None:
             )
             if not is_railtel:
                 billing.bind_portal_plan(conn, int(conn_row["id"]), result.plan_name)
+                if (job["provider"] or "").lower() == "hathway" and (result.plan_name or "").strip():
+                    conn.execute(
+                        "UPDATE connections SET hathway_pack_name = ?, updated_at = ? WHERE id = ?",
+                        (result.plan_name.strip(), stamp, conn_row["id"]),
+                    )
             new_expiry_s = new_expiry.strftime("%Y-%m-%d")
             term_exp_s = xpath_sub.strftime("%Y-%m-%d") if xpath_sub else None
             if is_term:
@@ -1229,6 +1302,47 @@ def _apply_success(job: dict, result) -> None:
                     + later_note
                 )
 
+        elif job["action"] == "package_list":
+            from ..gtpl_packages import save_catalog
+
+            raw = result.raw if isinstance(result.raw, dict) else {}
+            packages = raw.get("packages") if isinstance(raw.get("packages"), list) else []
+            if packages and not result.simulated:
+                save_catalog(
+                    conn,
+                    language=str(raw.get("language") or ""),
+                    packages=packages,
+                )
+            summary = result.message or "GTPL package list read"
+            if result.simulated:
+                summary = "Package list was not read — this copy is in simulate mode."
+
+        elif job["action"] == "change_package":
+            raw = result.raw if isinstance(result.raw, dict) else {}
+            plan_name = (result.plan_name or raw.get("plan_name") or "").strip()
+            if plan_name:
+                billing.bind_portal_plan(conn, int(conn_row["id"]), plan_name)
+            conn.execute(
+                "UPDATE connections SET last_synced_at = ?, updated_at = ? WHERE id = ?",
+                (stamp, stamp, conn_row["id"]),
+            )
+            summary = result.message or (
+                f"Package changed to {plan_name}" if plan_name else "Package change finished"
+            )
+            if not result.simulated:
+                try:
+                    follow_id = enqueue_job(
+                        conn,
+                        connection_id=int(conn_row["id"]),
+                        action="status",
+                        requested_by="after GTPL package change",
+                        needs_confirmation=False,
+                        quiet=True,
+                    )
+                    summary += f" — status check queued as job #{follow_id}"
+                except Exception:
+                    log.exception("Could not queue status after GTPL package change")
+
         elif job["action"] == "status":
             if portal_reports_terminated(result):
                 summary = _mark_connection_terminated(conn, conn_row, stamp)
@@ -1237,19 +1351,44 @@ def _apply_success(job: dict, result) -> None:
                     conn, conn_row, result, stamp=stamp, parent_job_id=None
                 )
 
-        elif job["action"] == "deactivate":
+        elif job["action"] in ("deactivate", "suspend"):
             conn.execute(
                 "UPDATE connections SET status = 'suspended', last_synced_at = ?, updated_at = ? WHERE id = ?",
                 (stamp, stamp, conn_row["id"]),
             )
-            summary = "Connection temporarily deactivated on provider portal"
+            summary = (
+                "Connection suspended on GTPL portal"
+                if job["action"] == "suspend"
+                else "Connection temporarily deactivated on provider portal"
+            )
 
         elif job["action"] == "activate":
             conn.execute(
                 "UPDATE connections SET status = 'active', last_synced_at = ?, updated_at = ? WHERE id = ?",
                 (stamp, stamp, conn_row["id"]),
             )
-            summary = "Connection reactivated on provider portal"
+            portal_status = str((result.raw or {}).get("status") or "").upper()
+            if portal_status == "PENDING":
+                summary = (
+                    result.message
+                    or "GTPL reactivation was submitted. Portal status is pending "
+                    "and should become active in a few minutes."
+                )
+                follow_id = enqueue_job(
+                    conn,
+                    connection_id=int(conn_row["id"]),
+                    action="status",
+                    requested_by="gtpl pending reactivation",
+                    needs_confirmation=False,
+                    quiet=True,
+                )
+                check_at = (datetime.now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+                conn.execute(
+                    "UPDATE upstream_jobs SET scheduled_for = ?, updated_at = ? WHERE id = ?",
+                    (check_at, stamp, follow_id),
+                )
+            else:
+                summary = "Connection reactivated on provider portal"
             if later:
                 bill_id = billing.bill_for_collect_later_enable(
                     conn, conn_row, package_row, job_id=job["id"],
@@ -1346,17 +1485,165 @@ def _apply_success(job: dict, result) -> None:
         )
 
 
+_PAID_RENEW_OPEN = (
+    "awaiting_confirm",
+    "queued",
+    "running",
+    "awaiting_otp",
+)
+
+
+def _refresh_notify_job(job: dict) -> dict:
+    """Reload payment, WhatsApp mode, and requester before deciding the message."""
+    from ..whatsapp_notify import _job_notify_fields
+
+    fresh = dict(job)
+    if not job.get("id"):
+        return fresh
+    with connection() as conn:
+        fresh = _job_notify_fields(conn, fresh)
+        # Payment can be attached after the worker claimed the job.
+        row = conn.execute(
+            "SELECT payment_id, wa_mode, requested_by, status FROM upstream_jobs WHERE id = ?",
+            (int(job["id"]),),
+        ).fetchone()
+    if row is not None:
+        fresh["payment_id"] = row["payment_id"]
+        fresh["wa_mode"] = (row["wa_mode"] or "").strip().lower()
+        fresh["requested_by"] = row["requested_by"] or fresh.get("requested_by") or ""
+        fresh["status"] = row["status"] or fresh.get("status") or ""
+    return fresh
+
+
+def _paid_renew_siblings(conn, payment_id: int) -> list[dict]:
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT id, status, payment_id, wa_mode, requested_by, customer_id, connection_id, "
+            "provider, action FROM upstream_jobs WHERE payment_id = ? "
+            "AND action IN ('renew', 'activate') ORDER BY id",
+            (int(payment_id),),
+        ).fetchall()
+    ]
+
+
+def _admin_phone_whatsapp(job: dict) -> bool:
+    """Admin This-phone jobs must open on the phone, not auto-send from the laptop."""
+    wa_mode = (job.get("wa_mode") or "").strip().lower()
+    if wa_mode in {"office", "laptop", "auto", "off", "none", "0"}:
+        return False
+    from ..whatsapp_notify import _requested_by_is_admin
+
+    with connection() as conn:
+        return _requested_by_is_admin(conn, job.get("requested_by") or "")
+
+
+def _auto_send_collect_renew_whatsapp(job: dict) -> None:
+    """After Collect queued a renew: one WhatsApp once every sibling job has finished.
+
+    Combined payment+renewed text when at least one renew succeeded; payment-only
+    when every queued renew failed or was cancelled. Admin phone jobs wait on
+    the WhatsApp Confirmation list instead of sending from the laptop.
+    """
+    job = _refresh_notify_job(job)
+    payment_id = job.get("payment_id")
+    customer_id = job.get("customer_id")
+    if not payment_id or not customer_id:
+        return
+    wa_mode = (job.get("wa_mode") or "").strip().lower()
+    if wa_mode == "off":
+        return
+
+    from ..whatsapp_notify import hold_admin_renewed_confirm, queue_customer_message
+
+    with connection() as conn:
+        siblings = _paid_renew_siblings(conn, int(payment_id))
+        if any((row.get("status") or "") in _PAID_RENEW_OPEN for row in siblings):
+            return
+        succeeded = [row for row in siblings if (row.get("status") or "") == "done"]
+        amount_row = conn.execute(
+            "SELECT amount_paise FROM payments WHERE id = ?",
+            (int(payment_id),),
+        ).fetchone()
+        amount_paise = int(amount_row["amount_paise"] or 0) if amount_row else None
+
+    notify_job = dict(succeeded[-1] if succeeded else job)
+    notify_job["wa_mode"] = wa_mode or (notify_job.get("wa_mode") or "")
+    notify_job["payment_id"] = int(payment_id)
+    notify_job["requested_by"] = (
+        (job.get("requested_by") or "").strip()
+        or (notify_job.get("requested_by") or "").strip()
+    )
+    notify_job["customer_id"] = customer_id
+    if not succeeded:
+        notify_job["payment_failed"] = True
+        notify_job["status"] = job.get("status") or notify_job.get("status") or "failed"
+
+    if hold_admin_renewed_confirm(notify_job):
+        return
+    # This phone already chose the handset. A hold miss must not silently
+    # send from the laptop or the customer gets a second, different path.
+    if _admin_phone_whatsapp(notify_job):
+        log.error(
+            "Collect-renew WhatsApp for job %s stayed on this phone; laptop send skipped",
+            job.get("id"),
+        )
+        return
+
+    agent_id = None
+    requested_by = (notify_job.get("requested_by") or "").strip()
+    if requested_by:
+        with connection() as conn:
+            row = conn.execute(
+                "SELECT id FROM agents WHERE lower(name) = lower(?) OR lower(username) = lower(?) LIMIT 1",
+                (requested_by, requested_by),
+            ).fetchone()
+        agent_id = int(row["id"]) if row else None
+    kind = "payment_and_renewed" if succeeded else "payment"
+    extra = {"amount_paise": amount_paise}
+    if kind == "payment":
+        extra["renew_queued"] = False
+    try:
+        queue_customer_message(
+            customer_id=int(customer_id),
+            kind=kind,
+            connection_id=notify_job.get("connection_id") or job.get("connection_id"),
+            provider=notify_job.get("provider") or job.get("provider"),
+            agent_id=agent_id,
+            **extra,
+        )
+    except Exception:  # noqa: BLE001 - a WhatsApp hiccup must not fail the job
+        log.exception("Collect-renew WhatsApp for job %s failed to queue", job.get("id"))
+
+
 def _auto_send_renewed_whatsapp(job: dict) -> None:
     """Tell the customer their service is renewed, from the office WhatsApp.
 
     Admin-started renew / later jobs wait on the WhatsApp Confirmation list
-    instead of sending from the laptop.
+    instead of sending from the laptop. A renew linked to a collection always
+    uses the payment-and-renewed message.
     """
+    job = _refresh_notify_job(job)
     if not job.get("customer_id"):
         return
-    from ..whatsapp_notify import hold_admin_renewed_confirm, queue_customer_message
+    if job.get("payment_id") and (job.get("action") or "") in ("renew", "activate"):
+        _auto_send_collect_renew_whatsapp(job)
+        return
+    from ..whatsapp_notify import (
+        hold_admin_renewed_confirm,
+        queue_customer_message,
+        upgrade_pending_payment_confirm,
+    )
 
+    if upgrade_pending_payment_confirm(job):
+        return
     if hold_admin_renewed_confirm(job):
+        return
+    if _admin_phone_whatsapp(job):
+        log.error(
+            "Renewed WhatsApp for job %s stayed on this phone; laptop send skipped",
+            job.get("id"),
+        )
         return
 
     agent_id = None
@@ -1508,6 +1795,12 @@ def _live_extras(job: dict) -> dict | None:
         acc = _ott_portal_account(int(job["connection_id"]))
         if acc:
             return {"portal_account_id": acc}
+    if provider == "gtpl" and job.get("action") == "change_package":
+        try:
+            payload = json.loads(job.get("payload_json") or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        return payload if isinstance(payload, dict) else {}
     if provider == "railtel" and job.get("connection_id"):
         with connection() as conn:
             row = conn.execute(
@@ -1648,7 +1941,7 @@ def _apply_connection_status_update(
             "                   THEN NULLIF(?, '') ELSE card_number END, "
             "link_state = ?, link_since = ?, link_days = ?, "
             "notes = COALESCE(?, notes), "
-            "last_synced_at = ?, updated_at = ? WHERE id = ?",
+            "last_synced_at = ?, last_status_at = ?, updated_at = ? WHERE id = ?",
             (
                 exp_s,
                 card,
@@ -1656,6 +1949,7 @@ def _apply_connection_status_update(
                 link["since"],
                 link["days"],
                 ott_note,
+                stamp,
                 stamp,
                 stamp,
                 conn_row["id"],
@@ -1669,7 +1963,7 @@ def _apply_connection_status_update(
             "                   THEN NULLIF(?, '') ELSE card_number END, "
             "link_state = ?, link_since = ?, link_days = ?, "
             "notes = COALESCE(?, notes), "
-            "last_synced_at = ?, updated_at = ? WHERE id = ?",
+            "last_synced_at = ?, last_status_at = ?, updated_at = ? WHERE id = ?",
             (
                 exp_s,
                 card,
@@ -1679,9 +1973,33 @@ def _apply_connection_status_update(
                 ott_note,
                 stamp,
                 stamp,
+                stamp,
                 conn_row["id"],
             ),
         )
+    if provider == "gtpl" and not getattr(result, "simulated", False):
+        start = parse_date(raw.get("start_date") or "")
+        effective = parse_date(raw.get("effective_date") or "")
+        start_s = start.strftime("%Y-%m-%d") if start else None
+        effective_s = effective.strftime("%Y-%m-%d") if effective else None
+        conn.execute(
+            "UPDATE connections SET "
+            "portal_start_date = COALESCE(?, portal_start_date), "
+            "portal_effective_date = COALESCE(?, portal_effective_date), "
+            "updated_at = ? WHERE id = ?",
+            (start_s, effective_s, stamp, conn_row["id"]),
+        )
+        portal_status = str(raw.get("status") or "").strip().upper()
+        if portal_status == "ACTIVE":
+            conn.execute(
+                "UPDATE connections SET status = 'active', updated_at = ? WHERE id = ?",
+                (stamp, conn_row["id"]),
+            )
+        elif portal_status in {"INACTIVE", "EXPIRED", "SUSPEND", "SUSPENDED"}:
+            conn.execute(
+                "UPDATE connections SET status = 'inactive', updated_at = ? WHERE id = ?",
+                (stamp, conn_row["id"]),
+            )
     new_exp = xpath_sub if is_railtel_term else provider_expiry
     # A term line's My Subscribers row turns red with the monthly cycle even while paid up.
     portal_active = (is_railtel_term or _portal_says_active(provider, raw)) and not no_package
@@ -1739,6 +2057,21 @@ def _apply_connection_status_update(
             f"Status synced — term ends {xpath_sub.strftime('%d %b %Y')}"
             if xpath_sub
             else "Status synced, but the portal did not show the term end date"
+        )
+    elif provider == "gtpl":
+        start = parse_date(raw.get("start_date") or "")
+        effective = parse_date(raw.get("effective_date") or "")
+        bits = []
+        if start:
+            bits.append(f"start {start.strftime('%d %b %Y')}")
+        if provider_expiry:
+            bits.append(f"end {provider_expiry.strftime('%d %b %Y')}")
+        if effective:
+            bits.append(f"effective {effective.strftime('%d %b %Y')}")
+        summary = (
+            "Status synced — " + ", ".join(bits)
+            if bits
+            else "Status synced, but the portal did not report a package end date"
         )
     else:
         summary = (
@@ -1832,14 +2165,24 @@ def _maybe_followup_outside_renewal(
         log.exception("Could not bill outside portal renew for connection %s", cid)
         return ""
     billing.reconcile_customer(conn, customer_id)
-    bill = conn.execute(
-        "SELECT total_paise, paid_paise FROM bills WHERE id = ?", (bill_id,)
-    ).fetchone()
+    bill = (
+        conn.execute(
+            "SELECT total_paise, paid_paise FROM bills WHERE id = ?", (bill_id,)
+        ).fetchone()
+        if bill_id
+        else None
+    )
     due_paise = max(0, int(bill["total_paise"] or 0) - int(bill["paid_paise"] or 0)) if bill else 0
+    if not bill:
+        due_paise = max(0, int(billing.customer_ledger(conn, customer_id)["net_due_paise"]))
     log_activity(
         conn,
         "collect_later",
-        f"Outside portal renew — To collect ₹{due_paise / 100:.0f} (bill #{bill_id})",
+        (
+            f"Outside portal renew — To collect ₹{due_paise / 100:.0f} (bill #{bill_id})"
+            if bill_id
+            else f"Outside portal renew — To collect ₹{due_paise / 100:.0f}"
+        ),
         customer_id=customer_id,
         connection_id=cid,
         meta_json=json.dumps({
@@ -1975,6 +2318,12 @@ def execute_job(job: dict) -> None:
 
 
 def _execute_job(job: dict) -> None:
+    from ..provider_modules import disabled_message, provider_enabled
+
+    provider = (job.get("provider") or "").strip().lower()
+    if provider and not provider_enabled(provider):
+        _finish_failure(job, disabled_message(provider))
+        return
     if job.get("action") == "status_batch":
         _execute_status_batch(job)
         try:

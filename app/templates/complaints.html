@@ -2,7 +2,7 @@
 {% from "_list_tools.html" import table_tools %}
 {% from "_complaint_whatsapp_menu.html" import complaint_whatsapp_menu %}
 {% set active = "complaints" %}
-{% block title %}Complaints · VK Platform{% endblock %}
+{% block title %}Complaints · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -29,7 +29,7 @@
     <div class="subtle">{{ s.complaints }} customers after this node complained since {{ s.first_at|nice_datetime }}.
       Fix it once at the node instead of house by house.</div>
   </div>
-  <a class="btn btn-small" href="/hathway-network?node={{ s.node_id }}#node-panel">Open node</a>
+  {% if feature_on('hathway_network') %}<a class="btn btn-small" href="/hathway-network?node={{ s.node_id }}#node-panel">Open node</a>{% endif %}
 </div>
 {% endfor %}
 
@@ -202,11 +202,60 @@
       {% endif %}
       <div class="cmp-logged">Logged by {{ c.created_by or "—" }}</div>
 
+      {% set copy_lines = ['Complaint #' ~ c.id ~ ' — ' ~ c.title] %}
+      {% for t in c.tagged_customers %}
+        {% set cid = t.upstream_id or t.code or t.id %}
+        {% set _ = copy_lines.append(loop.index ~ '. ' ~ t.name) %}
+        {% set _ = copy_lines.append('Customer ID: ' ~ cid) %}
+        {% set _ = copy_lines.append('Phone: ' ~ (t.phone or '—')) %}
+        {% if not loop.last %}{% set _ = copy_lines.append('') %}{% endif %}
+      {% endfor %}
+      {% set wa_event = 'fixed' if c.status == 'fixed' else none %}
+      {% set wa_customer_ok = c.status != 'fixed' or is_admin %}
+      {% set wa_links = complaint_whatsapp_links(c.id, c.assigned_agent_id, wa_event, wa_customer_ok) if wa_customer_ok or c.status != 'fixed' else [] %}
+      <div class="cmp-customers">
+        <div class="cmp-customers-h">
+          <strong>{% if c.tagged_count > 1 %}{{ c.tagged_count }} customers{% else %}Customer{% endif %}</strong>
+          <button type="button" class="btn btn-small copy-id" data-copy="{{ copy_lines | join('\n') }}">Copy list</button>
+        </div>
+        <p class="subtle cmp-customers-note">Customer ID and phone, ready to paste to the technician.</p>
+        {% for t in c.tagged_customers %}
+        {% set cid = t.upstream_id or t.code or t.id %}
+        <div class="cmp-customer">
+          <div class="cmp-customer-main">
+            <a href="/customers/{{ t.id }}"><strong>{{ t.name }}</strong></a>
+            <div class="cmp-customer-ids">
+              <span>Customer ID</span>
+              <button type="button" class="copy-id mono" data-copy="{{ cid }}">{{ cid }}</button>
+              <span>Phone</span>
+              {% if t.phone %}
+              <a class="mono" href="tel:{{ t.phone }}">{{ t.phone }}</a>
+              <button type="button" class="copy-id mono" data-copy="{{ t.phone }}">Copy</button>
+              {% else %}
+              <span class="subtle">No phone</span>
+              {% endif %}
+            </div>
+          </div>
+          {% if wa_customer_ok %}
+            {% for link in wa_links if link.key == 'customer-' ~ t.id %}
+            <a class="btn btn-small" href="{{ link.url }}">WhatsApp</a>
+            {% endfor %}
+          {% endif %}
+        </div>
+        {% endfor %}
+        {% if wa_customer_ok and c.tagged_count > 1 %}
+        <p class="subtle cmp-customers-note">WhatsApp opens one customer at a time. Scroll this list and send each person.</p>
+        {% endif %}
+        {% if c.status == 'fixed' and not is_admin %}
+        <p class="subtle cmp-customers-note">Office sends the completion WhatsApp and the rating link. Do not rate from the technician phone.</p>
+        {% endif %}
+      </div>
+
       {% if lc %}
       <div class="line-check is-{{ lc.status }}{% if lc.verdict %} v-{{ lc.verdict }}{% endif %}">
         <div class="line-check-h">
           <strong>Line check</strong>
-          {% if lc.line_name %}<a href="/lines/{{ lc.line_id }}">{{ lc.line_name }}</a>{% endif %}
+          {% if lc.line_name and feature_on('cable_lines') %}<a href="/lines/{{ lc.line_id }}">{{ lc.line_name }}</a>{% endif %}
           {% if lc.status == 'checking' %}<span class="badge badge-warn">checking Railtel…</span>
           {% elif lc.status == 'done' %}<span class="badge">{{ verdict_labels.get(lc.verdict, lc.verdict) }}</span>
             <span class="subtle">confidence {{ lc.confidence }}</span>
@@ -237,7 +286,7 @@
             {% endfor %}
           </ol>
         {% endif %}
-        {% if lc.status == 'no_line' %}<p><a class="btn btn-small" href="/lines">Open Lines</a></p>{% endif %}
+        {% if lc.status == 'no_line' and feature_on('cable_lines') %}<p><a class="btn btn-small" href="/lines">Open Lines</a></p>{% endif %}
       </div>
       {% endif %}
 
@@ -271,6 +320,11 @@
           {% if c.rating_comment %} — “{{ c.rating_comment }}”{% endif %}
         </div>
         {% endif %}
+        {% if is_admin %}
+        <div class="cmp-wa-slot" title="Office WhatsApp — completion message">
+          {{ complaint_whatsapp_menu(c.id, c.assigned_agent_id, compact=true, event='fixed', allow_customer_fixed=true) }}
+        </div>
+        {% endif %}
       </div>
       {% else %}
       <div class="cmp-actions">
@@ -278,10 +332,6 @@
           <div class="cmp-section-h">
             <h3>Assignment</h3>
             <div class="cmp-wa-slot" title="WhatsApp on this phone">
-              {% set wa_now = complaint_whatsapp_primary_url(c.id, c.assigned_agent_id, 'fixed' if c.status == 'fixed' else none) %}
-              {% if wa_now %}
-              <a class="btn btn-small" href="{{ wa_now }}">This phone</a>
-              {% endif %}
               {{ complaint_whatsapp_menu(c.id, c.assigned_agent_id, compact=true) }}
             </div>
           </div>

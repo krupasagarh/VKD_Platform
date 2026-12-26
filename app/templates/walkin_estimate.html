@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "estimates" %}
-{% block title %}{% if lead %}Revise {{ tracker_label or ('EST-' ~ lead.id) }}{% else %}New customer estimate{% endif %} · VK Digital{% endblock %}
+{% block title %}{% if lead %}Revise {{ tracker_label or ('EST-' ~ lead.id) }}{% else %}New customer estimate{% endif %} · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <style>
@@ -41,53 +41,41 @@
     <div class="est-grid">
       <div class="field">
         <label for="est-name">Customer name</label>
-        <input id="est-name" name="name" required value="{{ form.name }}" placeholder="Name as it should appear on the estimate">
+        <input id="est-name" type="text" name="name" required value="{{ form.name }}" placeholder="Name as it should appear on the estimate">
       </div>
       <div class="field">
         <label for="est-phone">Phone <span class="subtle">(optional, for follow-up)</span></label>
-        <input id="est-phone" name="phone" value="{{ form.phone }}" inputmode="tel" placeholder="Mobile number">
+        <input id="est-phone" type="text" name="phone" value="{{ form.phone }}" inputmode="tel" placeholder="Mobile number">
       </div>
       <div class="field">
         <label for="est-service">Service requested</label>
         <select id="est-service" name="service">
-          <option value="railtel" {% if form.service == 'railtel' %}selected{% endif %}>Railtel</option>
-          <option value="hathway" {% if form.service == 'hathway' %}selected{% endif %}>Hathway</option>
+          {% for p in enabled_providers %}
+          <option value="{{ p }}" {% if form.service == p %}selected{% endif %}>{{ provider_labels.get(p, p) }}</option>
+          {% endfor %}
+          {% if provider_on('railtel') and provider_on('hathway') %}
           <option value="both" {% if form.service == 'both' %}selected{% endif %}>Railtel + Hathway</option>
+          {% endif %}
         </select>
       </div>
       <div class="field">
         <label for="est-amount">Plan amount (₹)</label>
-        <input id="est-amount" name="amount" required inputmode="decimal" value="{{ form.amount }}" placeholder="e.g. 650">
+        <input id="est-amount" type="text" name="amount" required inputmode="decimal" value="{{ form.amount }}" placeholder="e.g. 650">
       </div>
       <div class="field">
         <label for="est-desc">Service description</label>
-        <input id="est-desc" name="description" required value="{{ form.description }}" placeholder="e.g. 100 Mbps unlimited, or HW KA SILVER 30d">
+        <input id="est-desc" type="text" name="description" required value="{{ form.description }}" placeholder="e.g. 100 Mbps unlimited, or HW KA SILVER 30d">
       </div>
       <div class="field">
         <label for="est-addr">Address <span class="subtle">(optional)</span></label>
-        <textarea id="est-addr" name="address" placeholder="If blank, BH Road, Tiptur is printed">{{ form.address }}</textarea>
+        <textarea id="est-addr" name="address" placeholder="{% if is_operator_instance is defined and is_operator_instance() %}Optional address{% else %}If blank, BH Road, Tiptur is printed{% endif %}">{{ form.address }}</textarea>
       </div>
     </div>
 
     {% include "_estimate_extras.html" %}
 
-    <p style="margin:18px 0 8px;font-weight:650">How should they pay?</p>
-    <div class="est-bank">
-      <label>
-        <input type="radio" name="bank" value="1" required {% if form.bank == '1' %}checked{% endif %}>
-        <span>
-          <span class="est-bank-title">Shimsha account — no QR</span>
-          <div class="subtle">Name: {{ bank_name }} · A/c {{ bank_account }} · IFSC {{ bank_ifsc }}</div>
-        </span>
-      </label>
-      <label>
-        <input type="radio" name="bank" value="0" {% if form.bank == '0' %}checked{% endif %}>
-        <span>
-          <span class="est-bank-title">PhonePe QR — no account number</span>
-          <div class="subtle">UPI ID: {{ upi_id }} · {{ upi_name }}</div>
-        </span>
-      </label>
-    </div>
+    {% set form_bank = form.bank %}
+    {% include "_estimate_pay.html" %}
     <button class="btn btn-primary" type="submit">{% if lead %}Open Rev {{ next_rev }}{% else %}Open estimate{% endif %}</button>
   </form>
 </div>

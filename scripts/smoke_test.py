@@ -7,7 +7,7 @@ Walks the exact path the operator will use:
       -> job sits in awaiting_confirm
       -> confirm
       -> worker renews on the provider (simulate mode)
-      -> renewal bill created, expiry advanced, payment allocated, dues cleared
+      -> Hathway expiry advanced, scheduled bill later, payment allocated, dues cleared
 
 Run: python scripts/smoke_test.py
 """
@@ -244,18 +244,11 @@ def main() -> int:
         ledger = billing.customer_ledger(conn, cust)
 
     check("job finished", job["status"], "done")
-    check("job produced a bill", job["bill_id"] is not None, True)
-    check("bill count", len(bills), 2)
-
-    renewal = bills[-1]
-    check("renewal bill source", renewal["source"], "renewal")
-    check("renewal amount (paise)", renewal["total_paise"], 31000)
-    check("expired connection restarts today", renewal["period_start"], day(0))
-    check("period runs 30 days from today", renewal["period_end"], day(29))
+    check("hathway renew does not raise a cycle bill", job["bill_id"] in (None, 0), True)
+    check("bill count stays at the opening bill", len(bills), 1)
     check("connection expiry advanced", connection_row["expiry_date"], day(29))
-    check("renewal bill auto-paid from advance", renewal["status"], "paid")
-    check("nothing left owing", ledger["net_due_paise"], 0)
-    check("advance fully used", ledger["credit_paise"], 0)
+    check("nothing left owing", ledger["net_due_paise"] <= 0, True)
+    check("advance held until the Hathway bill", ledger["credit_paise"], 31000)
 
     # --- Renewing early must not burn the days already paid for -------------
     print("\nRenewing a connection that still has 10 days left")
@@ -272,18 +265,16 @@ def main() -> int:
     check("early renewal executed", job_queue.drain_queue(), 1)
 
     with transaction() as conn:
+        early_job_row = conn.execute(
+            "SELECT bill_id, status FROM upstream_jobs WHERE id = ?", (early_job,)
+        ).fetchone()
         early_bill = conn.execute(
             "SELECT * FROM bills WHERE job_id = ?", (early_job,)
         ).fetchone()
         cn2_row = conn.execute("SELECT * FROM connections WHERE id = ?", (cn2,)).fetchone()
-    check("new period starts the day after old expiry", early_bill["period_start"], day(11))
+    check("early renewal finished", early_job_row["status"], "done")
+    check("early hathway renew creates no cycle bill", early_bill, None)
     check("expiry extended, not reset", cn2_row["expiry_date"], day(40))
-    check("unpaid portal renew is on follow-up", int(early_bill["collect_later"] or 0), 1)
-    with transaction() as conn:
-        owed = int(early_bill["total_paise"] or 0) - int(early_bill["paid_paise"] or 0)
-        if owed > 0:
-            billing.record_payment(conn, customer_id=cust, amount_paise=owed, mode="cash")
-            billing.reconcile_customer(conn, cust)
 
     print("\nHathway STB mapping")
     with db_connection() as conn:
@@ -301,8 +292,8 @@ def main() -> int:
     with transaction() as conn:
         summary = billing.run_bill_checker(conn)
     check("no duplicate bills generated", summary["generated"], 0)
-    check("both connections skipped as still paid",
-          summary["skipped"].get("still_within_paid_period"), 2)
+    check("hathway connections skipped for scheduled billing",
+          summary["skipped"].get("hathway_scheduled_billing"), 2)
 
     print("\nRenew and collect later")
     stamp = now_iso()
@@ -319,20 +310,82 @@ def main() -> int:
         )
     check("collect-later job ran", job_queue.drain_queue(), 1)
     with db_connection() as conn:
+        cn3_row = conn.execute("SELECT expiry_date FROM connections WHERE id = ?", (cn3,)).fetchone()
         follow = repo.list_collect_later(conn)
-        follow_stats = repo.dashboard_stats(conn)["followups"]
-    check("one follow-up bill", len(follow), 1)
-    check("follow-up customer", int(follow[0]["customer_id"]), cust)
-    check("follow-up kind is renew", follow[0]["followup_kind"], "renew")
-    check("dashboard follow-up count", follow_stats["count"], 1)
-    check("dashboard renew follow-up", follow_stats["renew"], 1)
-    check("dashboard manual follow-up empty", follow_stats["manual"], 0)
-    owed = int(follow[0]["total_paise"] - follow[0]["paid_paise"])
-    with transaction() as conn:
-        billing.record_payment(conn, customer_id=cust, amount_paise=owed, mode="cash")
-        billing.reconcile_customer(conn, cust)
+    check("collect-later hathway expiry advanced", cn3_row["expiry_date"] > day(-1), True)
+    check("no extra follow-up bill without an unpaid Hathway bill", len(follow), 0)
+
+    print("\nHathway month-end billing")
+    from app import hathway_billing
+    from app.hathway_billing import add_months, month_end, month_start
+
     with db_connection() as conn:
-        check("follow-up cleared after cash", len(repo.list_collect_later(conn)), 0)
+        hw_settings = hathway_billing.customer_settings(conn, cust)
+    check("hathway customer defaults to postpaid", hw_settings["billing_type"], "postpaid")
+    check("hathway customer defaults to end of month", hw_settings["frequency"], "end_of_month")
+
+    stamp = now_iso()
+    with transaction() as conn:
+        month_cust = conn.execute(
+            "INSERT INTO customers(code, name, phone, area, status, created_at, updated_at) "
+            "VALUES('TEST-HW-M', 'Hathway Month Customer', '9999900077', 'Tiptur', 'active', ?, ?)",
+            (stamp, stamp),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO connections(customer_id, provider, upstream_id, package_id, "
+            "status, billing_type, amount_paise, expiry_date, created_at, updated_at) "
+            "VALUES(?, 'hathway', 'N70100000004', ?, 'active', 'postpaid', 0, ?, ?, ?)",
+            (month_cust, pkg, day(10), stamp, stamp),
+        )
+        hathway_billing.save_customer_settings(
+            conn, month_cust, billing_type="postpaid", frequency="end_of_month"
+        )
+    from app.db import set_setting
+    with transaction() as conn:
+        set_setting(conn, "hathway_billing_live_from", "2000-01-01")
+    this_end = month_end(TODAY)
+    prev_end = add_months(month_start(TODAY), -1)
+    prev_end = month_end(prev_end)
+    mid_month = hathway_billing.generate_due_hathway_bills(
+        as_of=TODAY if TODAY < this_end else add_months(this_end, -1),
+        customer_id=month_cust,
+    )
+    with db_connection() as conn:
+        current_month_bills = conn.execute(
+            "SELECT COUNT(*) AS n FROM bills WHERE customer_id = ? AND source = 'hathway_month' "
+            "AND period_start = ?",
+            (month_cust, month_start(TODAY).strftime("%Y-%m-%d")),
+        ).fetchone()["n"]
+    if TODAY < this_end:
+        check("postpaid month bill waits until month end", current_month_bills, 0)
+    prev = hathway_billing.generate_due_hathway_bills(as_of=prev_end, customer_id=month_cust)
+    with db_connection() as conn:
+        prev_bill = conn.execute(
+            "SELECT * FROM bills WHERE customer_id = ? AND source = 'hathway_month' "
+            "AND period_end = ? ORDER BY id DESC LIMIT 1",
+            (month_cust, prev_end.strftime("%Y-%m-%d")),
+        ).fetchone()
+        month_conn = conn.execute(
+            "SELECT expiry_date FROM connections WHERE customer_id = ?", (month_cust,)
+        ).fetchone()
+    check("previous month postpaid bill generated", prev_bill is not None, True)
+    check("month bill amount", int(prev_bill["total_paise"]), 31000)
+    check("stb expiry unchanged by month bill", month_conn["expiry_date"], day(10))
+    again = hathway_billing.generate_due_hathway_bills(as_of=prev_end, customer_id=month_cust)
+    with db_connection() as conn:
+        prev_count = conn.execute(
+            "SELECT COUNT(*) AS n FROM bills WHERE customer_id = ? AND source = 'hathway_month' "
+            "AND period_end = ?",
+            (month_cust, prev_end.strftime("%Y-%m-%d")),
+        ).fetchone()["n"]
+    check("month bill is not raised twice", prev_count, 1)
+    with transaction() as conn:
+        owed = int(billing.customer_ledger(conn, month_cust)["net_due_paise"])
+        if owed > 0:
+            billing.record_payment(conn, customer_id=month_cust, amount_paise=owed, mode="cash")
+            billing.reconcile_customer(conn, month_cust)
+        month_ledger = billing.customer_ledger(conn, month_cust)
+    check("month bill paid", month_ledger["net_due_paise"], 0)
 
     print("\nManual payment follow-up")
     with transaction() as conn:
@@ -445,7 +498,7 @@ def main() -> int:
     check("portal plan stored", bound["upstream_plan_name"], pkg_name)
     check("portal plan attached catalog", int(bound["package_id"]), int(rpkg))
     check("unknown portal plan kept", unknown["upstream_plan_name"], "Unknown Portal Plan XYZ")
-    check("unknown portal plan keeps catalog id", int(unknown["package_id"]), int(rpkg))
+    check("unknown portal plan keeps catalog id", unknown["package_id"], rpkg)
     check("railtel renewal base", rbill["amount_paise"], 49900)
     check("railtel renewal GST", rbill["gst_paise"], 8982)
     check("railtel renewal total", rbill["total_paise"], 58882)
@@ -524,6 +577,234 @@ def main() -> int:
     check("ott in details inferred", billing.infer_plan_bundle(
         [{"provider": "railtel"}], {"details": "Internet + IPTV + OTT"}
     ), "internet_iptv_ott")
+
+    print("\nCustom-plan collect with nothing due")
+    with transaction() as conn:
+        adv_cust = conn.execute(
+            "INSERT INTO customers(code, name, phone, area, status, created_at, updated_at) "
+            "VALUES('TEST-ADV', 'Advance Customer', '9999900077', 'Tiptur', 'active', ?, ?)",
+            (stamp, stamp),
+        ).lastrowid
+        adv_cn = conn.execute(
+            "INSERT INTO connections(customer_id, provider, upstream_id, package_id, "
+            "status, billing_type, amount_paise, expiry_date, created_at, updated_at) "
+            "VALUES(?, 'railtel', 'ka.adv1', ?, 'active', 'prepaid', 0, ?, ?, ?)",
+            (adv_cust, rpkg, day(1), stamp, stamp),
+        ).lastrowid
+        billing.set_customer_custom_plan(
+            conn,
+            adv_cust,
+            name="FUP GST 499",
+            amount_paise=to_paise("353"),
+            validity_days=30,
+            details="",
+            bundle="internet",
+        )
+        minted = billing.ensure_custom_plan_bill(conn, adv_cust, connection_id=adv_cn)
+        billing.record_payment(
+            conn,
+            customer_id=adv_cust,
+            connection_id=adv_cn,
+            amount_paise=to_paise("353"),
+            mode="upi",
+            paid_at=now_iso(),
+        )
+        billing.reconcile_customer(conn, adv_cust)
+        adv_ledger = billing.customer_ledger(conn, adv_cust)
+        adv_bills = conn.execute(
+            "SELECT COUNT(*) AS n FROM bills WHERE customer_id = ? AND status != 'cancelled'",
+            (adv_cust,),
+        ).fetchone()["n"]
+        crow = conn.execute("SELECT * FROM connections WHERE id = ?", (adv_cn,)).fetchone()
+        prow = conn.execute("SELECT * FROM packages WHERE id = ?", (rpkg,)).fetchone()
+        billing.bill_for_renewal(conn, crow, prow, provider_expiry=None, collect_later=True)
+        billing.reconcile_customer(conn, adv_cust)
+        after_renew = billing.customer_ledger(conn, adv_cust)
+        follow = conn.execute(
+            "SELECT collect_later, status, total_paise, paid_paise FROM bills "
+            "WHERE customer_id = ? AND status != 'cancelled' ORDER BY id DESC LIMIT 1",
+            (adv_cust,),
+        ).fetchone()
+    check("collect does not mint a plan bill", minted, None)
+    check("no bill until renewal", adv_bills, 0)
+    check("payment held as advance", adv_ledger["credit_paise"], 35300)
+    check("advance shows as negative due", adv_ledger["net_due_paise"], -35300)
+    check("renewal bill uses the advance", after_renew["net_due_paise"], 0)
+    check("advance cleared after renewal bill", after_renew["credit_paise"], 0)
+    check("matched advance does not stay on follow-up", int(follow["collect_later"] or 0), 0)
+    check("matched advance pays the renewal bill", follow["status"], "paid")
+
+    print("\nAdvance short of the renewal package")
+    with transaction() as conn:
+        short_cust = conn.execute(
+            "INSERT INTO customers(code, name, phone, area, status, created_at, updated_at) "
+            "VALUES('TEST-SHORT', 'Short Advance', '9999900076', 'Tiptur', 'active', ?, ?)",
+            (stamp, stamp),
+        ).lastrowid
+        short_cn = conn.execute(
+            "INSERT INTO connections(customer_id, provider, upstream_id, package_id, "
+            "status, billing_type, amount_paise, expiry_date, created_at, updated_at) "
+            "VALUES(?, 'railtel', 'ka.adv2', ?, 'active', 'prepaid', 0, ?, ?, ?)",
+            (short_cust, rpkg, day(-1), stamp, stamp),
+        ).lastrowid
+        billing.set_customer_custom_plan(
+            conn,
+            short_cust,
+            name="FUP GST 499",
+            amount_paise=to_paise("353"),
+            validity_days=30,
+            details="",
+            bundle="internet",
+        )
+        billing.record_payment(
+            conn,
+            customer_id=short_cust,
+            connection_id=short_cn,
+            amount_paise=to_paise("200"),
+            mode="cash",
+            paid_at=now_iso(),
+        )
+        billing.reconcile_customer(conn, short_cust)
+        crow = conn.execute("SELECT * FROM connections WHERE id = ?", (short_cn,)).fetchone()
+        prow = conn.execute("SELECT * FROM packages WHERE id = ?", (rpkg,)).fetchone()
+        billing.bill_for_renewal(conn, crow, prow, provider_expiry=None, collect_later=True)
+        billing.reconcile_customer(conn, short_cust)
+        short_ledger = billing.customer_ledger(conn, short_cust)
+    check("partial advance leaves the difference due", short_ledger["net_due_paise"], 15300)
+    check("partial advance is used up", short_ledger["credit_paise"], 0)
+
+    print("\nAdvance above the renewal package")
+    with transaction() as conn:
+        extra_cust = conn.execute(
+            "INSERT INTO customers(code, name, phone, area, status, created_at, updated_at) "
+            "VALUES('TEST-EXTRA', 'Extra Advance', '9999900075', 'Tiptur', 'active', ?, ?)",
+            (stamp, stamp),
+        ).lastrowid
+        extra_cn = conn.execute(
+            "INSERT INTO connections(customer_id, provider, upstream_id, package_id, "
+            "status, billing_type, amount_paise, expiry_date, created_at, updated_at) "
+            "VALUES(?, 'railtel', 'ka.adv3', ?, 'active', 'prepaid', 0, ?, ?, ?)",
+            (extra_cust, rpkg, day(-1), stamp, stamp),
+        ).lastrowid
+        billing.set_customer_custom_plan(
+            conn,
+            extra_cust,
+            name="FUP GST 499",
+            amount_paise=to_paise("353"),
+            validity_days=30,
+            details="",
+            bundle="internet",
+        )
+        billing.record_payment(
+            conn,
+            customer_id=extra_cust,
+            connection_id=extra_cn,
+            amount_paise=to_paise("500"),
+            mode="upi",
+            paid_at=now_iso(),
+        )
+        billing.reconcile_customer(conn, extra_cust)
+        crow = conn.execute("SELECT * FROM connections WHERE id = ?", (extra_cn,)).fetchone()
+        prow = conn.execute("SELECT * FROM packages WHERE id = ?", (rpkg,)).fetchone()
+        billing.bill_for_renewal(conn, crow, prow, provider_expiry=None, collect_later=True)
+        billing.reconcile_customer(conn, extra_cust)
+        extra_ledger = billing.customer_ledger(conn, extra_cust)
+    check("extra advance clears the renewal due", extra_ledger["net_due_paise"], -14700)
+    check("extra advance stays on the ledger", extra_ledger["credit_paise"], 14700)
+
+    print("\nRenew with no advance stays due")
+    with transaction() as conn:
+        none_cust = conn.execute(
+            "INSERT INTO customers(code, name, phone, area, status, created_at, updated_at) "
+            "VALUES('TEST-NONE', 'No Advance', '9999900074', 'Tiptur', 'active', ?, ?)",
+            (stamp, stamp),
+        ).lastrowid
+        none_cn = conn.execute(
+            "INSERT INTO connections(customer_id, provider, upstream_id, package_id, "
+            "status, billing_type, amount_paise, expiry_date, created_at, updated_at) "
+            "VALUES(?, 'railtel', 'ka.adv4', ?, 'active', 'prepaid', 0, ?, ?, ?)",
+            (none_cust, rpkg, day(-1), stamp, stamp),
+        ).lastrowid
+        billing.set_customer_custom_plan(
+            conn,
+            none_cust,
+            name="FUP GST 499",
+            amount_paise=to_paise("353"),
+            validity_days=30,
+            details="",
+            bundle="internet",
+        )
+        crow = conn.execute("SELECT * FROM connections WHERE id = ?", (none_cn,)).fetchone()
+        prow = conn.execute("SELECT * FROM packages WHERE id = ?", (rpkg,)).fetchone()
+        billing.bill_for_renewal(conn, crow, prow, provider_expiry=None, collect_later=True)
+        billing.reconcile_customer(conn, none_cust)
+        none_ledger = billing.customer_ledger(conn, none_cust)
+        none_bill = conn.execute(
+            "SELECT collect_later, status FROM bills WHERE customer_id = ? AND status != 'cancelled'",
+            (none_cust,),
+        ).fetchone()
+    check("renew without advance stays due", none_ledger["net_due_paise"], 35300)
+    check("renew without advance stays on follow-up", int(none_bill["collect_later"] or 0), 1)
+
+    print("\nCollect and renew WhatsApp text")
+    from app.messaging import payment_and_renewed_whatsapp_text
+
+    combined = payment_and_renewed_whatsapp_text(
+        "T M Varshitha", "railtel", amount_paise=60000
+    )
+    check("combined WhatsApp names the customer", "T M Varshitha" in combined, True)
+    check("combined WhatsApp names the amount", "600" in combined, True)
+    check("combined WhatsApp says payment received", "payment" in combined.lower(), True)
+    check("combined WhatsApp says renewed", "renewed" in combined.lower(), True)
+    hathway_combined = payment_and_renewed_whatsapp_text(
+        "Krupa", "hathway", amount_paise=27000
+    )
+    check(
+        "Hathway collect-renew uses the same English confirmation",
+        "hathway" in hathway_combined.lower() and "renewed" in hathway_combined.lower(),
+        True,
+    )
+    check("Hathway collect-renew is not the Kannada payment text", "ನಮಸ್ಕಾರ" in hathway_combined, False)
+    from urllib.parse import unquote
+    from app.messaging import confirm_queue_kind, confirm_queue_whatsapp_url
+
+    paid_renew_url = confirm_queue_whatsapp_url({
+        "kind": "renewed",
+        "customer_name": "T M Varshitha",
+        "phone": "9876543210",
+        "provider": "railtel",
+        "payment_id": 12,
+        "amount_paise": 60000,
+        "collect_later": 0,
+    }) or ""
+    paid_renew_text = unquote(paid_renew_url)
+    check("paid renew confirmation link includes the amount", "600" in paid_renew_text, True)
+    check("paid renew confirmation link says renewed", "renewed" in paid_renew_text.lower(), True)
+    check(
+        "collect and renew confirmation is the combined message",
+        confirm_queue_kind({"kind": "payment_and_renewed", "payment_id": 12, "collect_later": 0}),
+        "payment_and_renewed",
+    )
+    check(
+        "collect only confirmation stays a collected message",
+        confirm_queue_kind({"kind": "payment", "payment_id": 12, "collect_later": 0}),
+        "payment",
+    )
+    check(
+        "renew only confirmation stays a renewal message",
+        confirm_queue_kind({"kind": "renewed", "collect_later": 0}),
+        "renewed",
+    )
+    later_url = confirm_queue_whatsapp_url({
+        "kind": "renewed",
+        "customer_name": "T M Varshitha",
+        "phone": "9876543210",
+        "provider": "railtel",
+        "collect_later": 1,
+        "connection_id": 1,
+        "upstream_id": "ka.demo",
+    }) or ""
+    check("collect-later confirmation stays a renewal message", "payment" in unquote(later_url).lower(), False)
 
     print("\nRailtel online snapshot")
     with transaction() as conn:
@@ -751,6 +1032,58 @@ def main() -> int:
     with transaction() as conn:
         second = again(conn, hist_path, actor="admin")
     check("re-import adds no duplicate rows", second["txns_new"], 0)
+
+    print("Public house location link")
+    from app import customer_location
+    from app.auth import is_public_path
+
+    check("public /loc", is_public_path("/loc"), True)
+    check("public /loc/token", is_public_path("/loc/abc123"), True)
+    check("customers stay private", is_public_path("/customers"), False)
+    stamp = now_iso()
+    with transaction() as conn:
+        loc_id = int(
+            conn.execute(
+                "INSERT INTO customers(code, name, phone, area, status, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, 'active', ?, ?)",
+                ("LOC-1", "Loc Test", "9999900001", "Tiptur", stamp, stamp),
+            ).lastrowid
+        )
+        token = customer_location.ensure_location_token(conn, loc_id)
+        again = customer_location.ensure_location_token(conn, loc_id)
+        customer_location.save_house_location(
+            conn, loc_id, 13.2612, 76.4784, 12.0, actor="customer"
+        )
+        saved = conn.execute(
+            "SELECT lat, lng, geo_by, location_token FROM customers WHERE id = ?",
+            (loc_id,),
+        ).fetchone()
+        by_token = customer_location.customer_by_token(conn, token)
+    check("location token created", bool(token), True)
+    check("location token stable", again, token)
+    check("token finds customer", int(by_token["id"]) if by_token else 0, loc_id)
+    check("customer pin saved", (round(saved["lat"], 4), round(saved["lng"], 4), saved["geo_by"]), (13.2612, 76.4784, "customer"))
+    check("railtel service phrase", customer_location.service_phrase("railtel"), "Internet service")
+    check("hathway service phrase", customer_location.service_phrase("hathway"), "Hathway Cable service")
+    railtel_msg = customer_location.share_message(
+        "Asha", "https://example.test/loc/abc", "railtel", "https://example.test/review"
+    )
+    check("whatsapp names customer", "Hi Asha," in railtel_msg, True)
+    check("whatsapp location ask is also in Kannada", "ನಮಸ್ಕಾರ Asha," in railtel_msg, True)
+    check("whatsapp names internet service", "Internet service" in railtel_msg, True)
+    check("whatsapp includes the location link", "https://example.test/loc/abc" in railtel_msg, True)
+    check("whatsapp location link appears once", railtel_msg.count("https://example.test/loc/abc"), 1)
+    check("whatsapp includes the Google review link", "https://example.test/review" in railtel_msg, True)
+    check("whatsapp review link appears once", railtel_msg.count("https://example.test/review"), 1)
+    check("whatsapp asks location for better service", "better service" in railtel_msg and "ಉತ್ತಮ ಸೇವೆ" in railtel_msg, True)
+    check("whatsapp asks review for service quality", "quality of our service" in railtel_msg and "ಸೇವೆಯ ಗುಣಮಟ್ಟ" in railtel_msg, True)
+    check("whatsapp railtel partner", "Railtel (Indian Govt ISP)" in railtel_msg, True)
+    check("whatsapp hides hathway for railtel", "Hathway" in railtel_msg, False)
+    hathway_msg = customer_location.share_message(
+        "Asha", "https://example.test/loc/abc", "hathway", "https://example.test/review"
+    )
+    check("whatsapp names cable service", "Hathway Cable service" in hathway_msg, True)
+    check("whatsapp hathway partner", hathway_msg.strip().endswith("An authorized partner of Hathway"), True)
 
     print()
     if _failures:

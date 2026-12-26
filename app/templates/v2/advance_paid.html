@@ -1,6 +1,6 @@
 {% extends "v2/base.html" %}
 {% set active = "advance" %}
-{% block title %}Advance paid · VK Digital{% endblock %}
+{% block title %}Advance paid · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -62,7 +62,10 @@
       <div class="v2-muted" style="font-size:12px">Renew uses the advance.</div>
       {% endif %}
       <div class="v2-card-foot-actions v2-customer-actions">
-        {% if can('portal_actions') and not item.renew_job_status %}
+        {% if can_portal and not item.renew_job_status and item.provider == 'gtpl' %}
+        <button class="v2-cta v2-cta-compact v2-cta-collect" type="button" disabled
+                title="GTPL renew is not wired yet">Renew</button>
+        {% elif can_portal and not item.renew_job_status %}
         <form class="v2-inline-form" method="post" action="/connections/{{ item.id }}/action">
           <input type="hidden" name="action" value="renew">
           <input type="hidden" name="next" value="/customers/{{ item.customer_id }}">

@@ -1,0 +1,36 @@
+{% extends "pay/base.html" %}
+{% block title %}Which account?{% endblock %}
+
+{% block content %}
+<section class="pay-card pay-card-hero">
+  <div class="loc-pin" aria-hidden="true" style="font-size:42px;text-align:center">📍</div>
+  <h1>Which account?</h1>
+  <p class="pay-lead">This number is on more than one account. Select yours to share the service location.</p>
+  <ul class="pay-pick-list">
+    {% for c in choices %}
+    <li>
+      <form method="post" action="/loc">
+        <input type="hidden" name="phone" value="{{ phone }}">
+        <input type="hidden" name="customer_id" value="{{ c.id }}">
+        <input type="hidden" name="lat" value="{{ lat }}">
+        <input type="hidden" name="lng" value="{{ lng }}">
+        <input type="hidden" name="accuracy" value="{{ accuracy or '' }}">
+        <button type="submit" class="pay-pick-item pay-pick-btn">
+          <span class="pay-pick-name">{{ c.label }}</span>
+          <span class="pay-pick-hint">{{ c.phone_hint }}</span>
+        </button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}
+
+{% block footer_brand %}
+<p class="help-footer-brand">{{ brand_name }}</p>
+<p class="help-footer-sub">{{ partner_line }}</p>
+{% endblock %}
+
+{% block footer %}
+<a href="/loc">← Try another number</a>
+{% endblock %}

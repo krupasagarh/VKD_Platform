@@ -33,8 +33,9 @@ def request_ip(request: Request) -> str:
     client = getattr(request, "client", None)
     return (client.host if client else "") or "unknown"
 
-PUBLIC_PATH_PREFIXES = ("/login", "/static", "/healthz", "/favicon.ico", "/rate/", "/n/")
+PUBLIC_PATH_PREFIXES = ("/login", "/static", "/brand/", "/healthz", "/favicon.ico", "/rate/", "/n/")
 PUBLIC_HELP_PREFIX = "/help"
+PUBLIC_LOC_PREFIX = "/loc"
 
 # Customer self-pay (QR → phone → UPI). Staff confirm at /pay/admin/* (still logged-in).
 PUBLIC_PAY_PREFIX = "/pay"
@@ -75,6 +76,8 @@ PROVIDER_SCOPE_KEYS = tuple(key for key, _label in PROVIDER_SCOPES)
 
 # First matching prefix wins. More specific paths must come first.
 PATH_PERMISSIONS = (
+    ("/settings/operators", "agents"),
+    ("/settings/providers", "agents"),
     ("/settings/agents", "agents"),
     ("/settings/upi", "agents"),
     ("/settings/hathway-expiry", "agents"),
@@ -598,6 +601,8 @@ def is_public_path(path: str) -> bool:
     if path == PUBLIC_PAY_PREFIX or path.startswith(PUBLIC_PAY_PREFIX + "/"):
         return True
     if path == PUBLIC_HELP_PREFIX or path.startswith(PUBLIC_HELP_PREFIX + "/"):
+        return True
+    if path == PUBLIC_LOC_PREFIX or path.startswith(PUBLIC_LOC_PREFIX + "/"):
         return True
     return any(
         path == prefix or path.startswith(prefix + "/") or path.startswith(prefix)

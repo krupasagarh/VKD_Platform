@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = 'providers' %}
-{% block title %}Providers · VK Platform{% endblock %}
+{% block title %}Providers · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -12,18 +12,42 @@
       {% if not live_mode %}<strong>Simulate mode — no balance is fetched.</strong>{% endif %}
     </div>
   </div>
+  {% if is_admin %}
+  <a class="btn" href="/settings/providers">Choose providers</a>
+  {% endif %}
 </div>
 
 <div class="tabs">
   <a href="/providers" class="{% if providers_tab == 'overview' %}on{% endif %}">Overview</a>
+  {% if provider_on('railtel') %}
   <a href="/providers/online" class="{% if providers_tab == 'online' %}on{% endif %}">Railtel online</a>
+  {% endif %}
+  {% if provider_on('hathway') %}
   <a href="/stbs" class="{% if providers_tab == 'hathway' %}on{% endif %}">Hathway STBs</a>
+  {% endif %}
+  {% if provider_on('gtpl') %}
+  <a href="/providers#gtpl" class="{% if providers_tab == 'gtpl' %}on{% endif %}">GTPL</a>
+  {% endif %}
+  {% if provider_on('iptv') %}
   <a href="/iptv" class="{% if providers_tab == 'iptv' %}on{% endif %}">ANT IPTV</a>
+  {% endif %}
+  {% if provider_on('ott') %}
   <a href="/ott" class="{% if providers_tab == 'ott' %}on{% endif %}">SmartPlay OTT</a>
+  {% endif %}
 </div>
 
-{% for p in overview %}
+{% if leftover_providers %}
 <div class="card">
+  <div class="subtle">
+    Switched off, with existing customer records kept:
+    {% for p in leftover_providers %}{{ provider_labels.get(p, p) }}{% if not loop.last %}, {% endif %}{% endfor %}.
+    Turn a provider back on in <a href="/settings/providers">Settings → Providers</a>.
+  </div>
+</div>
+{% endif %}
+
+{% for p in overview %}
+<div class="card"{% if p.provider == 'gtpl' %} id="gtpl"{% endif %}>
   <div class="card-head">
     <h2>{{ p.label }}</h2>
     {% if p.operator_name %}<span class="badge">{{ p.operator_name }}</span>{% endif %}
@@ -84,6 +108,12 @@
       <div class="value">{{ p.portal_total or "—" }}</div>
       <div class="hint">{% if p.portal_inactive %}{{ p.portal_inactive }} expired{% else %}dealer account{% endif %}</div>
     </div>
+    {% elif p.provider == 'gtpl' %}
+    <div class="stat">
+      <div class="label">Total on portal</div>
+      <div class="value">{{ p.portal_total or "—" }}</div>
+      <div class="hint">{% if p.portal_inactive %}{{ p.portal_inactive }} inactive{% else %}boxes the dealer account holds{% endif %}</div>
+    </div>
     {% endif %}
     <div class="stat">
       <div class="label">Connections here</div>
@@ -99,7 +129,7 @@
       in <span class="mono">.env</span> to the number that receives the partner OTP.
     </p>
   {% endif %}
-  {% if p.provider == 'railtel' %}
+  {% if p.provider == 'railtel' and not (is_operator_instance is defined and is_operator_instance()) %}
     <form class="inline-form railtel-dealer-override" method="post" action="/settings/railtel-portal-override"
           style="margin:12px 0;padding:10px 12px;border:1px solid #e5e7eb;border-radius:10px;background:#fafafa;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <input type="hidden" name="next" value="/providers">
@@ -136,6 +166,38 @@
       Renew is live-only: Expired list, Pay Now, cash Pay against the dealer wallet.
     </p>
   {% endif %}
+  {% if p.provider == 'gtpl' %}
+    <p class="subtle">
+      GTPL dealer login uses username and password, the same pattern as Hathway and Railtel.
+      Saved for this operator only. The password is not shown again.
+      Refresh wallet opens the GTPL portal in the background, reads the captcha automatically,
+      then reads wallet balance from the home page and active box counts from the dashboard.
+      No captcha is typed by the operator.
+    </p>
+    <form method="post" action="/providers/gtpl/credentials" class="form-grid" style="margin-top:12px">
+      <div class="field">
+        <label>Portal URL</label>
+        <input type="text" name="portal_url" value="{{ gtpl_login.portal_url }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label>Username</label>
+        <input type="text" name="username" value="{{ gtpl_login.username }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" name="password" value="" autocomplete="new-password"
+               placeholder="{% if gtpl_login.password_set %}Saved — leave blank to keep{% else %}GTPL password{% endif %}">
+      </div>
+      <div class="field">
+        <label>Account id (optional)</label>
+        <input type="text" name="account_id" value="{{ gtpl_login.account_id }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label>&nbsp;</label>
+        <button class="btn btn-primary" type="submit">Save GTPL login</button>
+      </div>
+    </form>
+  {% endif %}
 
   {% if p.error %}
     <div class="flash flash-err">Last refresh failed: {{ p.error }}</div>
@@ -158,6 +220,7 @@
 {% endfor %}
 
 <!-- ------------------------------------------------ Bulk status check -->
+{% if provider_on('railtel') or provider_on('hathway') or provider_on('iptv') %}
 <div class="card">
   <div class="card-head">
     <h2>Bulk status check</h2>
@@ -211,10 +274,16 @@
         <div class="field">
           <label>Which providers</label>
           <select name="providers">
+            {% if provider_on('railtel') and provider_on('hathway') %}
             <option value="both">Both — Railtel and Hathway</option>
+            {% endif %}
+            {% if provider_on('iptv') and (provider_on('railtel') or provider_on('hathway')) %}
             <option value="all">Railtel, Hathway and ANT IPTV</option>
+            {% endif %}
             {% for p in overview %}
+              {% if p.provider != 'gtpl' %}
               <option value="{{ p.provider }}">{{ p.label }} only</option>
+              {% endif %}
             {% endfor %}
           </select>
         </div>
@@ -242,8 +311,10 @@
     </form>
   {% endif %}
 </div>
+{% endif %}
 
 <!-- ------------------------------------------------ Schedule -->
+{% if provider_on('railtel') or provider_on('hathway') or provider_on('iptv') %}
 <div class="card">
   <div class="card-head">
     <h2>Run it on a schedule</h2>
@@ -273,11 +344,17 @@
       <div class="field">
         <label>Providers</label>
         <select name="providers">
+          {% if provider_on('railtel') and provider_on('hathway') %}
           <option value="both" {% if schedule.sync_schedule_providers == 'both' %}selected{% endif %}>Both — Railtel and Hathway</option>
+          {% endif %}
+          {% if provider_on('iptv') and (provider_on('railtel') or provider_on('hathway')) %}
           <option value="all" {% if schedule.sync_schedule_providers == 'all' %}selected{% endif %}>Railtel, Hathway and ANT IPTV</option>
+          {% endif %}
           {% for p in overview %}
+            {% if p.provider != 'gtpl' %}
             <option value="{{ p.provider }}"
               {% if schedule.sync_schedule_providers == p.provider %}selected{% endif %}>{{ p.label }} only</option>
+            {% endif %}
           {% endfor %}
         </select>
       </div>
@@ -298,6 +375,7 @@
     </span>
   </form>
 </div>
+{% endif %}
 
 {% if recent_sweeps %}
 <div class="card">

@@ -2,6 +2,42 @@
   var page = document.querySelector(".cd-page");
   if (!page) return;
 
+  (function hathwayBillingFields() {
+    var form = document.getElementById("hathway-billing-form");
+    if (!form) return;
+    var freq = form.querySelector("#hw-bill-frequency");
+    var days = form.querySelector(".hw-bill-days");
+    var day = form.querySelector(".hw-bill-day");
+    function sync() {
+      var value = freq ? freq.value : "end_of_month";
+      if (days) days.hidden = value !== "days";
+      if (day) day.hidden = value !== "month_date";
+    }
+    if (freq) freq.addEventListener("change", sync);
+    sync();
+  })();
+
+  (function followupFold() {
+    var box = document.getElementById("cd-followup");
+    if (!box) return;
+    var key = "vk-followup-open-" + (box.getAttribute("data-customer") || "");
+    var toggle = box.querySelector(".cd-followup-toggle");
+    function syncLabel() {
+      if (!toggle) return;
+      toggle.textContent = box.open
+        ? (toggle.getAttribute("data-label-open") || "Minimize")
+        : (toggle.getAttribute("data-label-closed") || "Maximize");
+    }
+    try {
+      if (sessionStorage.getItem(key) === "1" || location.hash === "#followup") box.open = true;
+    } catch (e) {}
+    syncLabel();
+    box.addEventListener("toggle", function () {
+      syncLabel();
+      try { sessionStorage.setItem(key, box.open ? "1" : "0"); } catch (e) {}
+    });
+  })();
+
   function overlay(id) {
     return document.getElementById(id);
   }
@@ -43,7 +79,7 @@
     if (openBtn) {
       e.preventDefault();
       var details = openBtn.closest("details");
-      if (details) details.open = false;
+      if (details && details.id !== "cd-followup") details.open = false;
       var connId = openBtn.getAttribute("data-conn");
       var connSel = connId && document.getElementById("collect-connection");
       if (connSel) {
@@ -51,6 +87,9 @@
         connSel.dispatchEvent(new Event("change", { bubbles: true }));
       }
       openOverlay(openBtn.getAttribute("data-open"));
+      if (openBtn.getAttribute("data-open") === "gtpl-change-package") {
+        fillGtplPackageChange(openBtn);
+      }
       return;
     }
     var closeBtn = e.target.closest("[data-close]");
@@ -58,6 +97,39 @@
       e.preventDefault();
       closeOverlay(closeBtn.closest(".cd-overlay"));
     }
+  });
+
+  function fillGtplPackageChange(btn) {
+    var connId = btn.getAttribute("data-conn") || "";
+    var plan = (btn.getAttribute("data-plan") || "").trim();
+    var current = document.getElementById("gtpl-pack-current");
+    var form = document.getElementById("gtpl-pack-form");
+    var refresh = document.getElementById("gtpl-pack-refresh");
+    var submit = document.getElementById("gtpl-pack-submit");
+    if (current) current.textContent = plan || "—";
+    if (form) form.action = "/connections/" + connId + "/change-package";
+    if (refresh) refresh.action = "/connections/" + connId + "/action";
+    if (submit) submit.disabled = true;
+    if (!form) return;
+    form.querySelectorAll(".cd-gtpl-pack").forEach(function (row) {
+      var input = row.querySelector("input");
+      var mark = row.querySelector(".cd-gtpl-pack-now");
+      var name = ((input && input.getAttribute("data-name")) || "").trim();
+      var isCurrent = plan && name.toUpperCase() === plan.toUpperCase();
+      row.classList.toggle("is-current", !!isCurrent);
+      if (input) {
+        input.checked = false;
+        input.disabled = !!isCurrent;
+      }
+      if (mark) mark.hidden = !isCurrent;
+    });
+  }
+
+  document.addEventListener("change", function (e) {
+    var input = e.target;
+    if (!input || input.name !== "package_code") return;
+    var submit = document.getElementById("gtpl-pack-submit");
+    if (submit) submit.disabled = !input.checked || input.disabled;
   });
 
   document.querySelectorAll(".cd-overlay").forEach(function (el) {
@@ -170,8 +242,9 @@
     var tab = tabFromUrl();
     showTab(tab);
     applyPayFilter(params.get("filter") === "payments");
-    var justSaved = !!(params.get("flash") || params.get("wa") || params.get("wa_open"));
-    if (justSaved && HASH_OPEN[hash]) {
+    var justSaved = !!(params.get("flash") || params.get("wa") || params.get("wa_open") || params.get("watch_job"));
+    var approveOpen = !!document.getElementById("approve-renew");
+    if ((justSaved || approveOpen) && HASH_OPEN[hash]) {
       if (history.replaceState) {
         history.replaceState(null, "", location.pathname + location.search);
       }
@@ -206,6 +279,11 @@
     });
   });
 
+  function keepLaterApprovalOpen() {
+    if (overlay("approve-renew")) openOverlay("approve-renew");
+  }
+
+  keepLaterApprovalOpen();
   applyFromUrl({ migrate: true });
   window.addEventListener("hashchange", function () { applyFromUrl(); });
   window.addEventListener("popstate", function () { applyFromUrl(); });
@@ -213,6 +291,7 @@
     var params = new URLSearchParams(location.search);
     if (params.get("flash") || params.get("wa") || params.get("wa_open")) {
       closeAll();
+      keepLaterApprovalOpen();
     }
   });
 
@@ -429,7 +508,7 @@
       return total;
     }
     function tickedIds() {
-      return renewIds.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+      return renewIds.filter(function (b) { return b.checked && !b.disabled; }).map(function (b) { return b.value; });
     }
     function anyRenew() {
       if (renewIds.length) return tickedIds().length > 0;
@@ -439,7 +518,7 @@
       if (!renewWarn || !renewIds.length) return;
       var ticked = tickedIds();
       var missed = renewIds.filter(function (b) {
-        return !b.checked && isDueNow(b.value);
+        return !b.disabled && !b.checked && isDueNow(b.value);
       }).map(function (b) { return b.value; });
       if (!missed.length || modeValue() === "collect_later") {
         renewWarn.hidden = true;
@@ -472,6 +551,10 @@
       if (!renewIds.length || renewTouched) return;
       var picked = conn ? conn.value : "";
       renewIds.forEach(function (b) {
+        if (b.disabled) {
+          b.checked = false;
+          return;
+        }
         b.checked = !!picked && b.value === picked && isDueNow(picked) && !follow[picked];
       });
     }
@@ -601,7 +684,13 @@
         if (onFollow && renewBox) renewBox.checked = false;
         tickForConnection();
       }
-      if (laterOpt) laterOpt.style.display = "";
+      var pickedQuote = conn && conn.value ? quotes[conn.value] : null;
+      var gtplPicked = !!(pickedQuote && String(pickedQuote.provider || "").toLowerCase() === "gtpl");
+      if (laterOpt) laterOpt.style.display = gtplPicked ? "none" : "";
+      if (gtplPicked && modeValue() === "collect_later") {
+        var cashMode = form.querySelector("[name=mode][value=cash]");
+        if (cashMode) cashMode.checked = true;
+      }
       var later = modeValue() === "collect_later";
       var cash = modeValue() === "cash";
       if (amount) amount.required = !later;
@@ -658,7 +747,7 @@
     if (renewAllBtn) {
       renewAllBtn.addEventListener("click", function () {
         renewIds.forEach(function (b) {
-          if (isDueNow(b.value)) b.checked = true;
+          if (!b.disabled && isDueNow(b.value)) b.checked = true;
         });
         afterRenewPick();
       });
@@ -781,4 +870,147 @@
       { passive: true }
     );
   })();
+
+  (function watchLaterRenew() {
+    var box = document.getElementById("later-watch");
+    if (!box) return;
+    var jobId = box.getAttribute("data-watch-job");
+    if (!jobId) return;
+    var tries = 0;
+    var wantWa = page.getAttribute("data-later-wa") === "1";
+
+    function setWatchText(text) {
+      var line = box.querySelector("div");
+      if (line) line.textContent = text;
+    }
+
+    function clearWatchParam() {
+      try {
+        var url = new URL(location.href);
+        url.searchParams.delete("watch_job");
+        url.searchParams.delete("watch_kind");
+        history.replaceState(null, "", url.pathname + url.search + url.hash);
+      } catch (err) {}
+    }
+
+    function openLaterWhatsApp(url, confirmTries) {
+      setWatchText(url
+        ? "Renewal finished. The confirmation is waiting in WhatsApp confirmation."
+        : "Renewal finished. No WhatsApp number on this customer.");
+      clearWatchParam();
+    }
+
+    function tick() {
+      tries += 1;
+      fetch("/api/jobs/" + jobId, {
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "fetch", "Accept": "application/json" }
+      }).then(function (res) {
+        if (!res.ok) throw new Error("job");
+        return res.json();
+      }).then(function (job) {
+        var status = (job && job.status) || "";
+        var billWatch = (job && job.action) === "download_bill" || box.getAttribute("data-watch-kind") === "bill";
+        if (billWatch) {
+          if (status === "done") {
+            var ready = new URL(location.href);
+            ready.searchParams.delete("watch_job");
+            ready.searchParams.delete("watch_kind");
+            ready.searchParams.set("flash", "Railtel bill is ready. Tap Download PDF to save it on this phone, or Share bill to send it to the customer.");
+            ready.searchParams.set("level", "ok");
+            location.replace(ready.pathname + ready.search);
+            return;
+          }
+          if (status === "failed" || status === "cancelled") {
+            setWatchText(job.error ? ("Bill download did not finish: " + job.error) : "Bill download did not finish.");
+            box.classList.remove("flash-warn");
+            box.classList.add("flash-err");
+            clearWatchParam();
+            return;
+          }
+          setWatchText("Downloading the Railtel bill. Stay on this page — Download PDF and Share bill appear when the file is ready.");
+          if (tries >= 150) {
+            setWatchText("Still waiting for the portal bill. Open Jobs if this stays here.");
+            return;
+          }
+          setTimeout(tick, 2000);
+          return;
+        }
+        if (status === "done") {
+          if (job.wa_mode === "office") {
+            setWatchText(job.payment_id
+              ? "Renewal finished. Office WhatsApp is sending the payment and renewal confirmation."
+              : "Renewal finished. Office WhatsApp is sending the confirmation.");
+            clearWatchParam();
+            return;
+          }
+          if ((job.collect_later || job.payment_id) && job.wa_mode !== "off" && job.wa_mode !== "office") {
+            if (!job.wa_confirm_id && tries < 8) {
+              setTimeout(tick, 1000);
+              return;
+            }
+            setWatchText(job.payment_id
+              ? "Renewal finished. The payment and renewal message is waiting in WhatsApp confirmation."
+              : "Renewal finished. The confirmation is waiting in WhatsApp confirmation.");
+            clearWatchParam();
+            return;
+          }
+          setWatchText("Renewal finished.");
+          clearWatchParam();
+          return;
+        }
+        if (status === "failed" || status === "cancelled") {
+          setWatchText(job.error ? ("Renewal did not finish: " + job.error) : "Renewal did not finish.");
+          box.classList.remove("flash-warn");
+          box.classList.add("flash-err");
+          if (job.payment_id && job.wa_mode !== "off" && job.wa_mode !== "office") {
+            setWatchText("Renewal did not finish. The payment confirmation is waiting in WhatsApp confirmation.");
+          }
+          clearWatchParam();
+          return;
+        }
+        if (tries >= 150) {
+          setWatchText("Still waiting for the portal. Open the job if this stays here.");
+          return;
+        }
+        setTimeout(tick, 2000);
+      }).catch(function () {
+        if (tries >= 150) return;
+        setTimeout(tick, 2500);
+      });
+    }
+
+    tick();
+  })();
+
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-share-bill]");
+    if (!btn) return;
+    e.preventDefault();
+    var url = btn.getAttribute("data-pdf") || "";
+    var name = btn.getAttribute("data-name") || "railtel-bill.pdf";
+    if (!url) return;
+    btn.disabled = true;
+    fetch(url, { credentials: "same-origin" }).then(function (res) {
+      if (!res.ok) throw new Error("pdf");
+      return res.blob();
+    }).then(function (blob) {
+      var file = new File([blob], name, { type: "application/pdf" });
+      if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+        return navigator.share({ files: [file], title: name });
+      }
+      var link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(link.href); }, 2000);
+    }).catch(function (err) {
+      if (err && err.name === "AbortError") return;
+      window.location.href = url;
+    }).then(function () {
+      btn.disabled = false;
+    });
+  });
 })();

@@ -1,15 +1,15 @@
 {% extends "base.html" %}
 {% from "_list_tools.html" import table_tools %}
 {% set active = "packages" %}
-{% block title %}Plans · VK Platform{% endblock %}
+{% block title %}Plans · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
   <div>
     <h1>Plans</h1>
     <div class="subtle">Price is what the customer pays for one full term.
-      Railtel term plans (" x3", " x6", " x10") get their validity from the plan name automatically.
-      ANT IPTV and SmartPlay OTT packs are 30-day prepaid.</div>
+      {% if provider_on('railtel') %}Railtel term plans (" x3", " x6", " x10") get their validity from the plan name automatically.{% endif %}
+      {% if provider_on('iptv') or provider_on('ott') %}ANT IPTV and SmartPlay OTT packs are 30-day prepaid.{% endif %}</div>
   </div>
 </div>
 

@@ -10,6 +10,7 @@ import re
 import sqlite3
 
 from .money import fmt_date, now_iso, parse_date, to_paise
+from .operator_profile import default_pincode, default_town
 
 # name, rupees for 30 days, validity days. Price 0 means unknown until collected.
 OTT_CATALOG: tuple[tuple[str, str, int], ...] = (
@@ -101,9 +102,9 @@ def subscribe_ott(
     pack: str,
     expiry: str = "",
     address: str = "",
-    city: str = "Tiptur",
+    city: str = "",
     state: str = "Karnataka",
-    pincode: str = "572201",
+    pincode: str = "",
     account_id: str = "",
 ) -> dict:
     """Create or attach one SmartPlay OTT subscription. Raises ValueError on bad input."""
@@ -127,8 +128,8 @@ def subscribe_ott(
                 name,
                 mobile,
                 (address or "").strip(),
-                (city or "Tiptur").strip() or "Tiptur",
-                (pincode or "").strip() or "572201",
+                (city or "").strip() or default_town(),
+                (pincode or "").strip() or default_pincode(),
                 f"SmartPlay OTT · {(state or 'Karnataka').strip()}",
                 stamp,
                 stamp,

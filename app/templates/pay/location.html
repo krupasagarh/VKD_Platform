@@ -1,0 +1,155 @@
+{% extends "pay/base.html" %}
+{% block title %}Share service location{% endblock %}
+
+{% block head_extra %}
+<style>
+  .loc-pin { font-size: 42px; line-height: 1; text-align: center; margin: 4px 0 8px; }
+  .loc-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+  .loc-or { text-align: center; color: var(--pay-muted); font-size: 0.85rem; margin: 14px 0 8px; }
+  .loc-saved { color: var(--pay-ok); font-weight: 700; text-align: center; }
+  .loc-gps-status { min-height: 1.2em; text-align: center; color: var(--pay-muted); font-size: 0.9rem; }
+  .loc-thanks { text-align: center; }
+  .loc-thanks h1 { margin-bottom: 10px; }
+  .loc-brand { margin-top: 18px; font-weight: 700; }
+  .loc-partner { margin: 4px 0 0; color: var(--pay-muted); font-size: 0.92rem; }
+  .loc-paste-toggle { background: none; border: 0; color: var(--pay-accent); font: inherit; cursor: pointer; padding: 0; }
+</style>
+{% endblock %}
+
+{% block content %}
+{% if mode == 'missing' %}
+<section class="pay-card pay-card-hero">
+  <div class="loc-pin" aria-hidden="true">📍</div>
+  <h1>Link not found</h1>
+  <p class="pay-lead">This location link is not valid. Please use the link shared by {{ brand_name }}, or enter the phone number used for the connection/service.</p>
+  <a class="pay-btn pay-btn-primary pay-btn-wide" href="/loc">Share service location</a>
+</section>
+
+{% elif mode == 'thanks' %}
+<section class="pay-card pay-card-hero loc-thanks">
+  <div class="loc-pin" aria-hidden="true">📍</div>
+  <p class="loc-saved">Location shared</p>
+  <h1>Thanks for sharing the location of the service. This will help in providing better service.</h1>
+  <p class="pay-lead">ಸೇವೆಯ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಂಡಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ಉತ್ತಮ ಸೇವೆ ನೀಡಲು ಇದು ಸಹಾಯ ಮಾಡುತ್ತದೆ.</p>
+  <p class="loc-brand">{{ brand_name }}</p>
+  <p class="loc-partner">{{ partner_line }}</p>
+</section>
+
+{% else %}
+<section class="pay-card pay-card-hero">
+  <div class="loc-pin" aria-hidden="true">📍</div>
+  <h1>Share your service location</h1>
+  <p class="pay-lead">
+    ಉತ್ತಮ ಸೇವೆ ನೀಡಲು ನಿಮ್ಮ ಸೇವೆಯ ಸ್ಥಳ ಬೇಕು. ಸಂಪರ್ಕದ ಫೋನ್ ನಂಬರ್ ನಮೂದಿಸಿ.
+    ಸೇವೆಯ ವಿಳಾಸದಲ್ಲಿ ನಿಂತು <strong>Capture my location</strong> ಒಮ್ಮೆ ಒತ್ತಿ.
+  </p>
+  <p class="pay-lead">
+    We need your service location to give better service.
+    Enter the phone number used for the connection, then tap <strong>Capture my location</strong> once while standing at the service address.
+  </p>
+</section>
+{% if error %}
+<section class="pay-card pay-alert">{{ error }}</section>
+{% endif %}
+<section class="pay-card">
+  <form id="loc-form" method="post" action="{% if token %}/loc/{{ token }}{% else %}/loc{% endif %}" class="pay-form">
+    <label class="pay-label" for="phone">Phone number used for the connection/service</label>
+    <input class="pay-input pay-input-phone" id="phone" name="phone" type="tel"
+           inputmode="tel" autocomplete="tel"
+           placeholder="10-digit number" value="{{ phone or '' }}" required>
+    <input type="hidden" name="lat" id="loc-lat" value="{{ lat or '' }}">
+    <input type="hidden" name="lng" id="loc-lng" value="{{ lng or '' }}">
+    <input type="hidden" name="accuracy" id="loc-acc" value="{{ accuracy or '' }}">
+    <div class="loc-actions">
+      <button class="pay-btn pay-btn-primary pay-btn-wide" type="button" id="loc-gps-btn">Capture my location</button>
+      <p class="loc-gps-status" id="loc-gps-status">{% if lat and lng %}Location captured. Tap Submit to share it.{% endif %}</p>
+      <button class="pay-btn pay-btn-secondary pay-btn-wide" type="submit" id="loc-submit-btn"{% if not (lat and lng) %} disabled{% endif %}>Submit</button>
+    </div>
+    <p class="loc-or"><button type="button" class="loc-paste-toggle" id="loc-paste-toggle">Can’t use GPS? Paste a Maps link</button></p>
+    <div id="loc-paste-wrap" style="display:none">
+      <label class="pay-label" for="loc-paste">Coordinates or Google Maps link</label>
+      <input class="pay-input" id="loc-paste" name="paste" type="text"
+             placeholder="13.2612, 76.4784 or a Google Maps link" autocomplete="off">
+    </div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block footer_brand %}
+<p class="help-footer-brand">{{ brand_name }}</p>
+<p class="help-footer-sub">{{ partner_line }}</p>
+{% endblock %}
+
+{% block footer %}
+{% if mode == 'form' and token %}
+<a href="/loc">← Use a different phone number</a>
+{% elif mode != 'thanks' %}
+<a href="/help">Internet or cable TV help</a>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if mode == 'form' %}
+<script>
+(function () {
+  var btn = document.getElementById("loc-gps-btn");
+  var submitBtn = document.getElementById("loc-submit-btn");
+  var status = document.getElementById("loc-gps-status");
+  var form = document.getElementById("loc-form");
+  var pasteToggle = document.getElementById("loc-paste-toggle");
+  var pasteWrap = document.getElementById("loc-paste-wrap");
+  var pasteInput = document.getElementById("loc-paste");
+  if (!btn || !form) return;
+
+  function markCaptured(lat, lng, acc) {
+    document.getElementById("loc-lat").value = lat;
+    document.getElementById("loc-lng").value = lng;
+    document.getElementById("loc-acc").value = acc || "";
+    if (submitBtn) submitBtn.disabled = false;
+    if (status) status.textContent = "Location captured. Tap Submit to share it.";
+  }
+
+  if (document.getElementById("loc-lat").value && document.getElementById("loc-lng").value) {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+
+  btn.addEventListener("click", function () {
+    var phone = document.getElementById("phone");
+    if (phone && !phone.value.trim()) {
+      if (status) status.textContent = "Enter the phone number used for the connection/service first.";
+      phone.focus();
+      return;
+    }
+    if (!navigator.geolocation) {
+      if (status) status.textContent = "This phone cannot read GPS. Paste a Google Maps link instead.";
+      if (pasteWrap) pasteWrap.style.display = "";
+      return;
+    }
+    btn.disabled = true;
+    if (status) status.textContent = "Reading location… allow GPS if the phone asks.";
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      btn.disabled = false;
+      markCaptured(pos.coords.latitude.toFixed(6), pos.coords.longitude.toFixed(6), pos.coords.accuracy || "");
+    }, function () {
+      btn.disabled = false;
+      if (status) status.textContent = "Could not read GPS. Stand at the service address, allow location, or paste a Maps link.";
+      if (pasteWrap) pasteWrap.style.display = "";
+    }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  });
+
+  if (pasteToggle && pasteWrap) {
+    pasteToggle.addEventListener("click", function () {
+      pasteWrap.style.display = pasteWrap.style.display === "none" ? "" : "none";
+      if (pasteInput) pasteInput.focus();
+    });
+  }
+  if (pasteInput) {
+    pasteInput.addEventListener("input", function () {
+      if (pasteInput.value.trim() && submitBtn) submitBtn.disabled = false;
+    });
+  }
+})();
+</script>
+{% endif %}
+{% endblock %}

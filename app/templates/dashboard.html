@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active = "dashboard" %}
-{% block title %}Dashboard · VK Platform{% endblock %}
+{% block title %}Dashboard · {{ brand_name() }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -13,7 +13,7 @@
       {{ stats.customers_total }} customers ·
       {{ stats.connections_active }} of {{ stats.connections_total }} connections active
       {% for p in stats.by_provider %}
-        {% if not fixed_provider or p.provider == fixed_provider %}
+        {% if provider_on(p.provider) and (not fixed_provider or p.provider == fixed_provider) %}
         · {{ provider_labels.get(p.provider, p.provider) }}: {{ p.n }}
         {% endif %}
       {% endfor %}
@@ -43,6 +43,7 @@
 {% set hw = stats.hathway %}
 {% set iptv = stats.iptv %}
 {% set ott = stats.ott %}
+{% set gtpl = stats.gtpl or {} %}
 {% set fu = stats.followups %}
 {% set ur = stats.unpaid_renewals_month %}
 {% set fld = stats.field %}
@@ -60,9 +61,9 @@
       {% endif %}
       <div class="stat good">
         <div class="label">Collected today</div>
-        <div class="value"><a href="/payments?from={{ stats.today }}&to={{ stats.today }}">₹{{ stats.collected_today_paise|rupees }}</a></div>
+        <div class="value">{% if feature_on('collection') %}<a href="/payments?from={{ stats.today }}&to={{ stats.today }}">₹{{ stats.collected_today_paise|rupees }}</a>{% else %}₹{{ stats.collected_today_paise|rupees }}{% endif %}</div>
         <div class="hint">
-          <a href="/payments?from={{ stats.month_start }}&to={{ stats.today }}">this month ₹{{ stats.collected_month_paise|rupees }}</a>
+          {% if feature_on('collection') %}<a href="/payments?from={{ stats.month_start }}&to={{ stats.today }}">this month ₹{{ stats.collected_month_paise|rupees }}</a>{% else %}this month ₹{{ stats.collected_month_paise|rupees }}{% endif %}
           · cash / UPI / cheque
         </div>
       </div>
@@ -79,14 +80,14 @@
       <div class="dash-panel-head">
         <strong>Follow-up</strong>
         <div class="spacer"></div>
-        <a class="btn btn-small" href="/v2/unpaid-renewals">Unpaid renewals</a>
+        {% if feature_on('unpaid_renewals') %}<a class="btn btn-small" href="/v2/unpaid-renewals">Unpaid renewals</a>{% endif %}
         <a class="btn btn-small" href="/payments/follow-up">Open list</a>
         <a class="btn btn-small" href="/customers?view=followup">Customers</a>
       </div>
       <div class="stats stats-compact">
         <div class="stat {% if ur.count %}warn{% endif %}">
           <div class="label">Unpaid this month</div>
-          <div class="value"><a href="/v2/unpaid-renewals">{{ ur.customers }}</a></div>
+          <div class="value">{% if feature_on('unpaid_renewals') %}<a href="/v2/unpaid-renewals">{{ ur.customers }}</a>{% else %}{{ ur.customers }}{% endif %}</div>
           <div class="hint">₹{{ ur.due_paise|rupees }} · all providers</div>
         </div>
         <div class="stat {% if fu.renew %}warn{% endif %}">
@@ -125,7 +126,7 @@
         <div class="value">{{ stats.expiring }}</div>
         <div class="hint">view customers</div>
       </a>
-      {% if not fixed_provider or fixed_provider == 'railtel' %}
+      {% if provider_on('railtel') and (not fixed_provider or fixed_provider == 'railtel') %}
       <button type="button" class="stat stat-btn neutral" data-dash="railtel" aria-expanded="false">
         <div class="label">Railtel</div>
         <div class="value">{{ rt.portal_active or rt.live }}</div>
@@ -137,7 +138,7 @@
         </div>
       </button>
       {% endif %}
-      {% if not fixed_provider or fixed_provider == 'hathway' %}
+      {% if provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') %}
       {% if hw.territory %}
       <a class="stat neutral" href="/customers?view=hathway_live">
         <div class="label">Hathway</div>
@@ -154,7 +155,7 @@
       {% endif %}
       {% set ua = stats.unassigned or {} %}
       {% for prov in ['hathway', 'railtel'] %}
-        {% if prov in ua and (not fixed_provider or fixed_provider == prov) %}
+        {% if prov in ua and provider_on(prov) and (not fixed_provider or fixed_provider == prov) %}
       <a class="stat {% if ua[prov] %}warn{% else %}neutral{% endif %}" href="/customers?view=unassigned&provider={{ prov }}">
         <div class="label">{{ 'Hathway' if prov == 'hathway' else 'Railtel' }}</div>
         <div class="value">{{ ua[prov] }}</div>
@@ -174,12 +175,21 @@
         <div class="hint">{% if stats.owner.due_paise %}₹{{ stats.owner.due_paise|rupees }} due · {% endif %}friends · combos</div>
       </a>
       {% endif %}
-      {% if not fixed_provider %}
+      {% if provider_on('gtpl') and (not fixed_provider or fixed_provider == 'gtpl') %}
+      <a class="stat neutral" href="/customers?provider=gtpl">
+        <div class="label">GTPL</div>
+        <div class="value">{{ gtpl.portal_active or gtpl.active or 0 }}</div>
+        <div class="hint">{% if gtpl.wallet_balance %}wallet {{ gtpl.wallet_balance }}{% else %}{{ gtpl.portal_total or gtpl.total or 0 }} boxes · active count{% endif %}</div>
+      </a>
+      {% endif %}
+      {% if not fixed_provider and provider_on('iptv') %}
       <button type="button" class="stat stat-btn {% if iptv.expired %}warn{% else %}neutral{% endif %}" data-dash="iptv" aria-expanded="false">
         <div class="label">ANT IPTV</div>
         <div class="value">{{ iptv.live }}</div>
         <div class="hint">{% if iptv.expired %}{{ iptv.expired }} expired · {% endif %}{{ iptv.expiring }} soon</div>
       </button>
+      {% endif %}
+      {% if not fixed_provider and provider_on('ott') %}
       <button type="button" class="stat stat-btn {% if ott.expired %}warn{% else %}neutral{% endif %}" data-dash="ott" aria-expanded="false">
         <div class="label">SmartPlay TV</div>
         <div class="value">{{ ott.live }}</div>
@@ -188,14 +198,14 @@
       {% endif %}
     </div>
 
-    {% if not fixed_provider or fixed_provider == 'railtel' %}
+    {% if provider_on('railtel') and (not fixed_provider or fixed_provider == 'railtel') %}
     <div class="card dash-panel" data-dash-panel="railtel" hidden>
     <div class="dash-panel-head">
       <strong>Railtel</strong>
       <div class="spacer"></div>
       <a class="btn btn-small" href="/customers?provider=railtel">Customers</a>
-      <a class="btn btn-small" href="/providers/online">Online</a>
-      <a class="btn btn-small" href="/providers">Wallet</a>
+      {% if feature_on('railtel_online') %}<a class="btn btn-small" href="/providers/online">Online</a>{% endif %}
+      {% if feature_on('providers') %}<a class="btn btn-small" href="/providers">Wallet</a>{% endif %}
       <form class="inline-form" method="post" action="/providers/railtel/sync">
         <button class="btn btn-small btn-primary" type="submit">Sync subscribers</button>
       </form>
@@ -243,14 +253,14 @@
   </div>
     {% endif %}
 
-    {% if (not fixed_provider or fixed_provider == 'hathway') and not hw.territory %}
+    {% if provider_on('hathway') and (not fixed_provider or fixed_provider == 'hathway') and not hw.territory %}
   <div class="card dash-panel" data-dash-panel="hathway" hidden>
     <div class="dash-panel-head">
       <strong>Hathway</strong>
       <div class="spacer"></div>
-      <a class="btn btn-small" href="/stbs?view=all">STBs</a>
+      {% if feature_on('hathway_stbs') %}<a class="btn btn-small" href="/stbs?view=all">STBs</a>{% endif %}
       <a class="btn btn-small" href="/customers?view=hathway_live">Live customers</a>
-      <a class="btn btn-small" href="/stbs?view=unmapped">Unmapped</a>
+      {% if feature_on('hathway_stbs') %}<a class="btn btn-small" href="/stbs?view=unmapped">Unmapped</a>{% endif %}
     </div>
     <div class="stats stats-compact">
       <div class="stat">
@@ -277,14 +287,14 @@
   </div>
     {% endif %}
 
-    {% if not fixed_provider %}
+    {% if not fixed_provider and provider_on('iptv') %}
   <div class="card dash-panel" data-dash-panel="iptv" hidden>
     <div class="dash-panel-head">
       <strong>ANT IPTV</strong>
       <div class="spacer"></div>
-      <a class="btn btn-small" href="/iptv">Open</a>
-      <a class="btn btn-small" href="/iptv?view=expired">Expired</a>
-      <a class="btn btn-small" href="/packages?provider=iptv">Packages</a>
+      {% if feature_on('iptv') %}<a class="btn btn-small" href="/iptv">Open</a>
+      <a class="btn btn-small" href="/iptv?view=expired">Expired</a>{% endif %}
+      {% if feature_on('plans') %}<a class="btn btn-small" href="/packages?provider=iptv">Packages</a>{% endif %}
     </div>
     <div class="stats stats-compact">
       <div class="stat">
@@ -309,14 +319,16 @@
       </div>
     </div>
   </div>
+    {% endif %}
 
+    {% if not fixed_provider and provider_on('ott') %}
   <div class="card dash-panel" data-dash-panel="ott" hidden>
     <div class="dash-panel-head">
       <strong>SmartPlay TV</strong>
       <div class="spacer"></div>
-      <a class="btn btn-small" href="/ott">Open</a>
-      <a class="btn btn-small" href="/ott?view=expired">Expired</a>
-      <a class="btn btn-small" href="/packages?provider=ott">Packages</a>
+      {% if feature_on('ott') %}<a class="btn btn-small" href="/ott">Open</a>
+      <a class="btn btn-small" href="/ott?view=expired">Expired</a>{% endif %}
+      {% if feature_on('plans') %}<a class="btn btn-small" href="/packages?provider=ott">Packages</a>{% endif %}
     </div>
     <div class="stats stats-compact">
       <div class="stat">
@@ -350,7 +362,7 @@
   <div class="dash-section-title">Operations</div>
   <div class="dash-group">
     <div class="stats">
-      {% if can('portal_actions') %}
+      {% if can_portal or can_check %}
       <a class="stat {% if stats.jobs_failed %}stat-alert bad{% endif %}" href="/jobs?status=failed">
         <div class="label">Failed jobs</div>
         <div class="value">{{ stats.jobs_failed }}</div>
@@ -372,7 +384,7 @@
         <div class="hint">{% if stats.complaints_fixed_today %}{{ stats.complaints_fixed_today }} fixed today{% else %}open{% endif %}</div>
       </button>
       {% endif %}
-      {% if is_admin %}
+      {% if is_admin and feature_on('field') %}
       <button type="button" class="stat stat-btn {% if fld.seen %}good{% endif %}" data-dash="field" aria-expanded="false">
         <div class="label">Field agents</div>
         <div class="value">₹{{ fld.collected_paise|rupees }}</div>
@@ -430,7 +442,7 @@
   </div>
   {% endif %}
 
-  {% if is_admin %}
+  {% if is_admin and feature_on('field') %}
   <div class="card dash-panel" data-dash-panel="field" hidden>
     <div class="dash-panel-head">
       <strong>Field agents</strong>
@@ -459,7 +471,7 @@
   </div>
 </div>
 
-{% if awaiting_otp and can('portal_actions') %}
+{% if awaiting_otp and can_portal %}
 <div class="card" style="border-color:rgba(240,169,46,.5)">
   <div class="card-head">
     <h2>Waiting for ANT WhatsApp OTP</h2>

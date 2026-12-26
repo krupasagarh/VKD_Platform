@@ -1,0 +1,33 @@
+{% macro feature_folds(feature_groups, checked_keys, closed=true) %}
+<details class="fold-list" data-fold-count data-fold-name="feature"{% if not closed %} open{% endif %}>
+  <summary>
+    <span>Features</span>
+    <span class="fold-meta" data-fold-count-label></span>
+  </summary>
+  <div class="fold-body">
+    <p class="subtle">Open a group to turn its features on or off.</p>
+    {% for group, items in feature_groups %}
+    <details class="fold-group" data-fold-count data-fold-name="feature">
+      <summary>
+        <span>{{ group }}</span>
+        <span class="fold-meta" data-fold-count-label></span>
+      </summary>
+      <div class="fold-body">
+        <div class="provider-modules">
+          {% for feature in items %}
+          <label class="provider-module">
+            <input type="checkbox" name="feature" value="{{ feature.key }}"
+                   {% if feature.key in checked_keys %}checked{% endif %}>
+            <span>
+              <strong>{{ feature.label }}</strong>
+              <span class="subtle">{{ feature.summary }}</span>
+            </span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</details>
+{% endmacro %}

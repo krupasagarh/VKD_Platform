@@ -4,7 +4,7 @@
 
 {% block content %}
 <style>
-  .est-ask { max-width: 640px; }
+  .est-ask { max-width: 760px; }
   .est-ask h1 { margin: 0 0 6px; }
   .est-kv { width: 100%; border-collapse: collapse; margin: 16px 0 20px; }
   .est-kv th { text-align: left; font-weight: 500; color: var(--muted); width: 38%; padding: 8px 10px 8px 0; vertical-align: top; }
@@ -45,18 +45,21 @@
     <tr><th>Connection / Service</th><td>{{ estimate.service_label }}</td></tr>
   </table>
 
-  <form method="get" action="/customers/{{ estimate.customer_id }}/estimate/print">
+  {% if form_restored %}
+  <div class="subtle" style="margin:0 0 12px">Previous bill options restored — edit and open the document again.</div>
+  {% endif %}
+  <form method="get" action="/customers/{{ estimate.customer_id }}/estimate/print" id="est-prepare-form">
     <p style="margin:0 0 8px;font-weight:650">Document</p>
     <div class="est-kind">
       <label>
-        <input type="radio" name="kind" value="invoice" checked>
+        <input type="radio" name="kind" value="invoice" {% if estimate.doc_kind != 'estimate' %}checked{% endif %}>
         <span>
           <span class="est-bank-title">Invoice / Bill</span>
           <div class="subtle">Billed copy for an existing customer.</div>
         </span>
       </label>
       <label>
-        <input type="radio" name="kind" value="estimate">
+        <input type="radio" name="kind" value="estimate" {% if estimate.doc_kind == 'estimate' %}checked{% endif %}>
         <span>
           <span class="est-bank-title">Estimate</span>
           <div class="subtle">Only if this customer asked for a quote.</div>
@@ -67,14 +70,14 @@
     <p style="margin:0 0 8px;font-weight:650">Date on the document</p>
     <div class="est-kind">
       <label>
-        <input type="radio" name="date" value="today" checked>
+        <input type="radio" name="date" value="today" {% if estimate.date_mode != 'billed' %}checked{% endif %}>
         <span>
           <span class="est-bank-title">Today — {{ estimate.today_label }}</span>
           <div class="subtle">Use today’s date on the invoice.</div>
         </span>
       </label>
       <label>
-        <input type="radio" name="date" value="billed">
+        <input type="radio" name="date" value="billed" {% if estimate.date_mode == 'billed' %}checked{% endif %}>
         <span>
           <span class="est-bank-title">Billed / renewal date — {{ estimate.billed_label }}</span>
           <div class="subtle">Renewal date for {{ estimate.month_label }}.</div>
@@ -82,19 +85,18 @@
       </label>
     </div>
 
-    {% if estimate.show_unpaid_option or estimate.show_outstanding_option %}
     <p style="margin:0 0 8px;font-weight:650">What to bill</p>
     <div class="est-kind">
       <label>
-        <input type="radio" name="scope" value="month" checked>
+        <input type="radio" name="scope" value="month" {% if estimate.bill_scope not in ('unpaid', 'outstanding', 'added') %}checked{% endif %}>
         <span>
           <span class="est-bank-title">This month — {{ estimate.month_label }}</span>
-          <div class="subtle">{{ estimate.this_month_amount }} only.</div>
+          <div class="subtle">{{ estimate.this_month_amount }}{% if estimate.show_unpaid_option or estimate.show_outstanding_option %} only{% endif %}. Old months below are added on top.</div>
         </span>
       </label>
       {% if estimate.show_unpaid_option %}
       <label>
-        <input type="radio" name="scope" value="unpaid">
+        <input type="radio" name="scope" value="unpaid" {% if estimate.bill_scope == 'unpaid' %}checked{% endif %}>
         <span>
           <span class="est-bank-title">Unpaid bills — {{ estimate.unpaid_count }} months</span>
           <div class="subtle">{{ estimate.unpaid_month_labels }}. Total {{ estimate.arrears_total }}.</div>
@@ -103,36 +105,355 @@
       {% endif %}
       {% if estimate.show_outstanding_option %}
       <label>
-        <input type="radio" name="scope" value="outstanding">
+        <input type="radio" name="scope" value="outstanding" {% if estimate.bill_scope == 'outstanding' %}checked{% endif %}>
         <span>
           <span class="est-bank-title">Total outstanding — {{ estimate.outstanding_total }}</span>
           <div class="subtle">{{ estimate.old_balance_label }} {{ estimate.old_balance }}{% if estimate.unpaid_month_labels %} · {{ estimate.unpaid_month_labels }}{% endif %}.</div>
         </span>
       </label>
       {% endif %}
+      <label>
+        <input type="radio" name="scope" value="added" {% if estimate.bill_scope == 'added' %}checked{% endif %}>
+        <span>
+          <span class="est-bank-title">Only months I add below</span>
+          <div class="subtle">Bill only the old months you enter — no automatic this-month line.</div>
+        </span>
+      </label>
     </div>
-    {% endif %}
 
+    <p style="margin:18px 0 8px;font-weight:650">Plan on this bill</p>
+    <div class="est-kind">
+      <label>
+        <input type="radio" name="ptype" value="monthly" {% if estimate.plan_kind != 'term' %}checked{% endif %}>
+        <span>
+          <span class="est-bank-title">Monthly</span>
+          <div class="subtle">Particulars show as Monthly Plan. To follows the monthly period.</div>
+        </span>
+      </label>
+      <label>
+        <input type="radio" name="ptype" value="term" {% if estimate.plan_kind == 'term' %}checked{% endif %}>
+        <span>
+          <span class="est-bank-title">Term plan</span>
+          <div class="subtle">Pick From date and term length. To is the term end, not the monthly date.</div>
+        </span>
+      </label>
+    </div>
+    <div class="form-grid" style="margin:0 0 8px">
+      <div class="field" id="est-pdur-wrap" {% if estimate.plan_kind != 'term' %}hidden{% endif %}>
+        <label for="est-pdur">Term length</label>
+        <select id="est-pdur" name="pdur">
+          <option value="">Choose term length</option>
+          {% if (estimate.period_days or 0) > 31 %}
+          <option value="plan">Plan days ({{ estimate.period_days }})</option>
+          {% endif %}
+          <option value="3m">3 months</option>
+          <option value="6m">6 months</option>
+          <option value="7m">7 months</option>
+          <option value="10m">10 months</option>
+          <option value="12m">12 months</option>
+          <option value="custom">Custom To date</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="est-pfrom">From date</label>
+        <input id="est-pfrom" type="date" name="pfrom" value="{{ estimate.period_from_iso }}">
+      </div>
+      <div class="field">
+        <label for="est-pto" id="est-pto-label">To date <span class="subtle">(auto from plan days)</span></label>
+        <input id="est-pto" type="date" name="pto" value="{{ estimate.period_to_iso }}" {% if estimate.plan_kind != 'term' %}readonly{% endif %}>
+      </div>
+      {% if estimate.show_connection_option %}
+      <div class="field">
+        <label for="est-pconn">Connection for this row</label>
+        <select id="est-pconn" name="pconn">
+          <option value=""
+            data-from="{{ estimate.combo_period_from_iso }}"
+            data-to="{{ estimate.combo_period_to_iso }}"
+            data-days="{{ estimate.combo_period_days }}">Combo / all connections</option>
+          {% for cn in estimate.connection_choices %}
+          <option value="{{ cn.id }}"
+            data-from="{{ cn.period_from }}"
+            data-to="{{ cn.period_to }}"
+            data-days="{{ cn.validity_days }}"
+            {% if estimate.connection_id == cn.id|string %}selected{% endif %}>{{ cn.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 16px">
+      <button type="button" class="btn" id="est-fill-plan-period">Use connection dates</button>
+      <span class="subtle" id="est-plan-period-hint">
+        Pick From date. Monthly To follows the monthly period. Term To follows the term length.
+      </span>
+    </div>
+    <script type="application/json" id="est-combo-period">{{ {
+      "from": estimate.combo_period_from_iso or estimate.plan_period_from_iso or "",
+      "to": estimate.combo_period_to_iso or estimate.plan_period_to_iso or "",
+      "days": estimate.combo_period_days or estimate.period_days or 0
+    }|tojson }}</script>
+    <script>
+    (function () {
+      var fromEl = document.getElementById("est-pfrom");
+      var toEl = document.getElementById("est-pto");
+      var connEl = document.getElementById("est-pconn");
+      var durEl = document.getElementById("est-pdur");
+      var durWrap = document.getElementById("est-pdur-wrap");
+      var toLabel = document.getElementById("est-pto-label");
+      var btn = document.getElementById("est-fill-plan-period");
+      var hint = document.getElementById("est-plan-period-hint");
+      var combo = {from: "", to: "", days: 0};
+      try {
+        combo = JSON.parse((document.getElementById("est-combo-period") || {}).textContent || "{}") || combo;
+      } catch (e) {}
+      function isoFromDate(d) {
+        return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      }
+      function addDaysIso(iso, days) {
+        var n = parseInt(days, 10);
+        if (!iso || !n || n < 1) return "";
+        var parts = iso.split("-");
+        var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+        if (isNaN(d.getTime())) return "";
+        d.setDate(d.getDate() + (n - 1));
+        return isoFromDate(d);
+      }
+      function addMonthsIso(iso, months) {
+        var n = parseInt(months, 10);
+        if (!iso || !n || n < 1) return "";
+        var parts = iso.split("-");
+        var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10) - 1, day = parseInt(parts[2], 10);
+        var target = m + n;
+        var last = new Date(y, target + 1, 0).getDate();
+        var d = new Date(y, target, Math.min(day, last));
+        if (isNaN(d.getTime())) return "";
+        d.setDate(d.getDate() - 1);
+        return isoFromDate(d);
+      }
+      function monthEndIso(iso) {
+        if (!iso) return "";
+        var parts = iso.split("-");
+        var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10);
+        var last = new Date(y, m, 0).getDate();
+        return iso.slice(0, 7) + "-" + String(last).padStart(2, "0");
+      }
+      function spanDays(fromIso, toIso) {
+        if (!fromIso || !toIso) return 0;
+        var a = fromIso.split("-"), b = toIso.split("-");
+        var start = new Date(parseInt(a[0], 10), parseInt(a[1], 10) - 1, parseInt(a[2], 10));
+        var end = new Date(parseInt(b[0], 10), parseInt(b[1], 10) - 1, parseInt(b[2], 10));
+        if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
+        return Math.round((end - start) / 86400000) + 1;
+      }
+      function selectedKind() {
+        var checked = document.querySelector('input[name="ptype"]:checked');
+        return checked ? checked.value : "monthly";
+      }
+      function selectedPeriod() {
+        if (connEl && connEl.selectedOptions && connEl.selectedOptions[0]) {
+          var opt = connEl.selectedOptions[0];
+          return {
+            from: opt.getAttribute("data-from") || "",
+            to: opt.getAttribute("data-to") || "",
+            days: parseInt(opt.getAttribute("data-days") || "0", 10) || 0
+          };
+        }
+        return {
+          from: combo.from || "",
+          to: combo.to || "",
+          days: parseInt(combo.days || 0, 10) || 0
+        };
+      }
+      function inferDuration(fromIso, toIso, planDays) {
+        var days = spanDays(fromIso, toIso);
+        if (planDays > 31 && days === planDays) return "plan";
+        var months = [3, 6, 7, 10, 12];
+        for (var i = 0; i < months.length; i++) {
+          if (addMonthsIso(fromIso, months[i]) === toIso) return String(months[i]) + "m";
+        }
+        if (days > 31) return "custom";
+        return planDays > 31 ? "plan" : "";
+      }
+      function setTermUi() {
+        var isTerm = selectedKind() === "term";
+        if (durWrap) durWrap.hidden = !isTerm;
+        if (toEl) toEl.readOnly = !isTerm;
+        if (toLabel) {
+          toLabel.innerHTML = isTerm
+            ? "To date"
+            : 'To date <span class="subtle">(auto from plan days)</span>';
+        }
+      }
+      function setHint() {
+        if (!hint) return;
+        if (selectedKind() === "term") {
+          hint.textContent = "Pick From date, then term length. To is the term end date, and you can edit To.";
+        } else {
+          var days = selectedPeriod().days || parseInt(combo.days || 0, 10) || 0;
+          hint.textContent = days
+            ? ("Pick From date. Monthly To uses " + days + " plan days.")
+            : "Pick From date. Monthly To follows the monthly period.";
+        }
+      }
+      function fillToFromFrom(force) {
+        if (!fromEl || !toEl || !fromEl.value) return;
+        var period = selectedPeriod();
+        var days = period.days || parseInt(combo.days || 0, 10) || 0;
+        if (selectedKind() !== "term") {
+          var monthlyTo = (!days || days <= 31) ? addDaysIso(fromEl.value, days || 30) : addDaysIso(fromEl.value, days);
+          if (!days || days <= 31) {
+            monthlyTo = period.to && spanDays(period.from, period.to) <= 31 && fromEl.value === period.from
+              ? period.to
+              : monthlyTo;
+          }
+          if (monthlyTo) toEl.value = monthlyTo;
+          setHint();
+          return;
+        }
+        var dur = durEl ? durEl.value : "";
+        var computed = "";
+        if (dur === "plan") computed = addDaysIso(fromEl.value, days);
+        else if (/^\d+m$/.test(dur)) computed = addMonthsIso(fromEl.value, parseInt(dur, 10));
+        else if (dur === "custom") computed = toEl.value;
+        else if (days > 31) computed = addDaysIso(fromEl.value, days);
+        if (computed) toEl.value = computed;
+        else if (force && spanDays(fromEl.value, toEl.value) <= 31) toEl.value = "";
+        setHint();
+      }
+      function applyConnectionDates() {
+        var period = selectedPeriod();
+        if (fromEl && period.from) fromEl.value = period.from;
+        if (durEl && selectedKind() === "term") {
+          durEl.value = inferDuration(period.from, period.to, period.days);
+        }
+        fillToFromFrom(true);
+        if (toEl && !toEl.value && period.to && selectedKind() !== "term") toEl.value = period.to;
+      }
+      function onKindChange() {
+        setTermUi();
+        if (selectedKind() === "term" && durEl && !durEl.value) {
+          var days = selectedPeriod().days || parseInt(combo.days || 0, 10) || 0;
+          durEl.value = inferDuration(fromEl && fromEl.value, toEl && toEl.value, days);
+        }
+        fillToFromFrom(true);
+      }
+      if (fromEl) fromEl.addEventListener("change", function () { fillToFromFrom(true); });
+      if (durEl) durEl.addEventListener("change", function () {
+        if (durEl.value === "custom" && toEl) toEl.focus();
+        else fillToFromFrom(true);
+      });
+      if (toEl) toEl.addEventListener("change", function () {
+        if (selectedKind() !== "term" || !durEl) return;
+        durEl.value = inferDuration(fromEl && fromEl.value, toEl.value, selectedPeriod().days) || "custom";
+      });
+      document.querySelectorAll('input[name="ptype"]').forEach(function (el) {
+        el.addEventListener("change", onKindChange);
+      });
+      if (btn) btn.addEventListener("click", applyConnectionDates);
+      if (connEl) connEl.addEventListener("change", applyConnectionDates);
+      setTermUi();
+      if (durEl && selectedKind() === "term") {
+        durEl.value = inferDuration(fromEl && fromEl.value, toEl && toEl.value, selectedPeriod().days);
+      }
+      setHint();
+    })();
+    </script>
+
+    <p style="margin:18px 0 8px;font-weight:650">Text printed on the bill</p>
+    <div class="subtle" style="margin-bottom:8px">Edit particulars such as Term Plan–Dec 2026, and the description, before you open the document.</div>
+    <div id="est-line-text" class="est-line-text">
+      {% for line in estimate.lines %}
+        {% if line.kind != 'extra' %}
+        <div class="est-line-row">
+          <div class="field">
+            <label>Particulars</label>
+            <input type="text" name="lpart" value="{{ line.particulars }}" autocomplete="off">
+          </div>
+          <div class="field">
+            <label>Description</label>
+            <input type="text" name="ldesc" value="{{ line.description }}" autocomplete="off">
+          </div>
+        </div>
+        {% endif %}
+      {% endfor %}
+    </div>
+    <style>
+      .est-line-text { display: flex; flex-direction: column; gap: 10px; margin: 0 0 8px; }
+      .est-line-row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; }
+      @media (max-width: 720px) { .est-line-row { grid-template-columns: 1fr; } }
+    </style>
+    <script>
+    (function () {
+      var box = document.getElementById("est-line-text");
+      if (!box) return;
+      var kindInputs = document.querySelectorAll('input[name="ptype"]');
+      function monthLabel(text) {
+        var m = String(text || "").match(/–(.+)$/);
+        return m ? m[1] : "";
+      }
+      function monthFromIso(iso) {
+        if (!iso || iso.length < 7) return "";
+        var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        var y = iso.slice(0, 4);
+        var m = parseInt(iso.slice(5, 7), 10);
+        if (!m || m < 1 || m > 12) return "";
+        return months[m - 1] + " " + y;
+      }
+      function prefixFor(kind, current) {
+        var estimate = /^Proposed /i.test(current || "");
+        if (kind === "term") return estimate ? "Proposed term plan" : "Term Plan";
+        return estimate ? "Proposed plan" : "Monthly Plan";
+      }
+      function syncPrefix() {
+        var checked = document.querySelector('input[name="ptype"]:checked');
+        var kind = checked ? checked.value : "monthly";
+        var toEl = document.getElementById("est-pto");
+        var fromEl = document.getElementById("est-pfrom");
+        var periodMonth = kind === "term"
+          ? monthFromIso(toEl && toEl.value)
+          : monthFromIso(fromEl && fromEl.value);
+        box.querySelectorAll('input[name="lpart"]').forEach(function (input) {
+          var cur = input.value || "";
+          if (!/^(Term Plan|Monthly Plan|Proposed term plan|Proposed plan)–/.test(cur)) return;
+          var month = periodMonth || monthLabel(cur);
+          if (!month) return;
+          input.value = prefixFor(kind, cur) + "–" + month;
+        });
+      }
+      kindInputs.forEach(function (el) { el.addEventListener("change", syncPrefix); });
+      var fromWatch = document.getElementById("est-pfrom");
+      var toWatch = document.getElementById("est-pto");
+      var durWatch = document.getElementById("est-pdur");
+      if (fromWatch) fromWatch.addEventListener("change", syncPrefix);
+      if (toWatch) toWatch.addEventListener("change", syncPrefix);
+      if (durWatch) durWatch.addEventListener("change", function () { setTimeout(syncPrefix, 0); });
+    })();
+    </script>
+
+    {% include "_estimate_old_months.html" %}
     {% include "_estimate_extras.html" %}
 
-    <p style="margin:18px 0 8px;font-weight:650">How should they pay?</p>
-    <div class="est-bank">
-      <label>
-        <input type="radio" name="bank" value="1" required>
-        <span>
-          <span class="est-bank-title">Shimsha account — no QR</span>
-          <div class="subtle">Name: {{ estimate.bank_name }} · A/c {{ estimate.bank_account }} · IFSC {{ estimate.bank_ifsc }}</div>
-        </span>
-      </label>
-      <label>
-        <input type="radio" name="bank" value="0">
-        <span>
-          <span class="est-bank-title">PhonePe QR — no account number</span>
-          <div class="subtle">UPI ID: {{ estimate.upi_id }} · {{ estimate.upi_name }}</div>
-        </span>
-      </label>
-    </div>
+    {% set form_bank = '1' if form_restored and estimate.include_bank else ('0' if form_restored else '') %}
+    {% set bank_name = estimate.bank_name %}
+    {% set bank_account = estimate.bank_account %}
+    {% set bank_ifsc = estimate.bank_ifsc %}
+    {% set upi_id = estimate.upi_id %}
+    {% set upi_name = estimate.upi_name %}
+    {% include "_estimate_pay.html" %}
     <button class="btn btn-primary" type="submit">Open document</button>
   </form>
+  <script>
+  (function () {
+    var form = document.getElementById("est-prepare-form");
+    if (!form) return;
+    form.addEventListener("submit", function () {
+      try {
+        var data = new FormData(form);
+        var qs = new URLSearchParams(data).toString();
+        history.replaceState(null, "", form.getAttribute("action").replace(/\/estimate\/print$/, "/estimate") + "?" + qs);
+      } catch (e) {}
+    });
+  })();
+  </script>
 </div>
 {% endblock %}

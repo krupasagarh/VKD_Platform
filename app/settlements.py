@@ -1,15 +1,17 @@
 """Agent cash / UPI settlements and field expenditures.
 
-Date range on /settlements reads recorded collections: Hathway as cable,
-Railtel as internet. Scanner / owner UPI / shop QR already reached the
-owner. Cash, agent UPI, bank and cheque stay with the agent until they
-hand that amount over. Reports are for expenses, proofs and notes.
+/settlements is organised by collection month. November collections are
+handed over from 1 December onward. Scanner / owner UPI / shop QR already
+reached the owner. Cash, agent UPI, bank and cheque stay with the agent
+until they hand that amount over. Reports are for expenses, proofs and notes.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
 import uuid
+from calendar import monthrange
+from datetime import date
 from pathlib import Path
 
 from . import auth
@@ -31,10 +33,95 @@ HANDOVER_LINE_KINDS = (LINE_UPI_HANDOVER, LINE_CASH_HANDOVER)
 # Scanner / owner UPI / shop QR already landed with the owner.
 # Cash, agent UPI, bank, cheque stay with the collector until they settle.
 OWNER_HELD_MODES = frozenset({"scanner", "owner_upi"})
-CABLE_PROVIDERS = frozenset({"hathway"})
+CABLE_PROVIDERS = frozenset({"hathway", "gtpl"})
 INTERNET_PROVIDERS = frozenset({"railtel"})
 def owner_display_name() -> str:
     return (settings.operator or "Owner").strip() or "Owner"
+
+
+def parse_month_key(raw: str | None) -> str | None:
+    text = (raw or "").strip()
+    if len(text) >= 7 and text[4] == "-":
+        try:
+            year, month = int(text[:4]), int(text[5:7])
+        except ValueError:
+            year = month = 0
+        if year >= 2000 and 1 <= month <= 12:
+            return f"{year:04d}-{month:02d}"
+    parsed = parse_date(text)
+    return parsed.strftime("%Y-%m") if parsed else None
+
+
+def month_range(month_key: str) -> tuple[str, str]:
+    year, month = int(month_key[:4]), int(month_key[5:7])
+    last = monthrange(year, month)[1]
+    return f"{month_key}-01", f"{month_key}-{last:02d}"
+
+
+def shift_month_key(month_key: str, steps: int) -> str:
+    year, month = int(month_key[:4]), int(month_key[5:7])
+    index = year * 12 + (month - 1) + int(steps)
+    return f"{index // 12:04d}-{(index % 12) + 1:02d}"
+
+
+def month_label(month_key: str) -> str:
+    year, month = int(month_key[:4]), int(month_key[5:7])
+    return date(year, month, 1).strftime("%B %Y")
+
+
+def current_collect_month(when: date | None = None) -> str:
+    return (when or today()).strftime("%Y-%m")
+
+
+def default_settle_month(when: date | None = None) -> str:
+    return shift_month_key(current_collect_month(when), -1)
+
+
+def month_choices(*, when: date | None = None, back: int = 6) -> list[dict]:
+    current = current_collect_month(when)
+    settle = default_settle_month(when)
+    keys = [shift_month_key(current, -offset) for offset in range(int(back), -1, -1)]
+    rows = []
+    for key in keys:
+        rows.append(
+            {
+                "key": key,
+                "label": month_label(key),
+                "short": date(int(key[:4]), int(key[5:7]), 1).strftime("%b"),
+                "is_current": key == current,
+                "is_settle": key == settle,
+            }
+        )
+    return rows
+
+
+def month_context(month_key: str, *, when: date | None = None) -> dict:
+    today_d = when or today()
+    current = current_collect_month(today_d)
+    if month_key > current:
+        month_key = current
+    period_from, period_to = month_range(month_key)
+    today_s = today_d.strftime("%Y-%m-%d")
+    day_to = period_to if month_key < current else min(period_to, today_s)
+    handover_month = shift_month_key(month_key, 1)
+    handover_start = date(int(handover_month[:4]), int(handover_month[5:7]), 1)
+    nxt = shift_month_key(month_key, 1)
+    return {
+        "month": month_key,
+        "month_label": month_label(month_key),
+        "prev_month": shift_month_key(month_key, -1),
+        "next_month": nxt if nxt <= current else "",
+        "day_from": period_from,
+        "day_to": day_to,
+        "period_from": period_from,
+        "period_to": period_to,
+        "is_current": month_key == current,
+        "is_settle_month": month_key < current,
+        "handover_from_label": f"{handover_start.day} {handover_start.strftime('%B')}",
+        "choices": month_choices(when=today_d),
+        "current_month": current,
+        "settle_month": default_settle_month(today_d),
+    }
 
 
 def payment_mode_labels() -> dict[str, str]:
@@ -272,12 +359,19 @@ def live_summaries(
     day_from: str,
     day_to: str,
     only_agent_id: int | None = None,
+    reports_by_period: bool = False,
 ) -> dict:
     """Date-range view: collections from payments, expenses from handover reports."""
     agents = fetch_collections(
         conn, day_from=day_from, day_to=day_to, agent_id=only_agent_id
     )
-    reports = list_reports(conn, day_from=day_from, day_to=day_to, agent_id=only_agent_id)
+    reports = list_reports(
+        conn,
+        day_from=day_from,
+        day_to=day_to,
+        agent_id=only_agent_id,
+        by_period=reports_by_period,
+    )
     for report in reports:
         aid = int(report["agent_id"])
         bucket = agents.get(aid)
@@ -313,6 +407,8 @@ def live_summaries(
     for bucket in sorted(agents.values(), key=lambda row: row["name"].lower()):
         _finish_agent_bucket(bucket)
         rows.append(bucket)
+        if not int(bucket.get("id") or 0):
+            continue
         office["cable"]["agent_paise"] += bucket["cable"]["agent_paise"]
         office["cable"]["owner_paise"] += bucket["cable"]["owner_paise"]
         office["cable"]["total_paise"] += bucket["cable"]["total_paise"]
@@ -644,9 +740,12 @@ def _with_totals(row) -> dict:
 def parse_form(form) -> dict:
     period_from = _day(_one(form, "period_from"))
     period_to = _day(_one(form, "period_to"))
+    month_key = parse_month_key(_one(form, "collect_month"))
+    if month_key and (not period_from or not period_to):
+        period_from, period_to = month_range(month_key)
     settled_on = _day(_one(form, "settled_on")) or today().strftime("%Y-%m-%d")
     if not period_from or not period_to:
-        raise SettlementError("Choose the collection from and to dates.")
+        raise SettlementError("Choose the collection month.")
     if period_from > period_to:
         raise SettlementError("Collection 'from' must be on or before 'to'.")
 
@@ -744,7 +843,7 @@ def parse_form(form) -> dict:
         if not cid:
             raise SettlementError(f"Pick {name} from the search list so area and provider are saved.")
         provider = (cash_providers[i] if i < len(cash_providers) else "").strip().lower()
-        if provider not in ("railtel", "hathway", "iptv", "ott"):
+        if provider not in ("railtel", "hathway", "gtpl", "iptv", "ott"):
             provider = "railtel" if not provider else provider
         when = _day(cash_cust_dates[i] if i < len(cash_cust_dates) else "") or settled_on
         customer_cash.append(
@@ -913,16 +1012,23 @@ def list_reports(
     day_from: str,
     day_to: str,
     agent_id: int | None = None,
+    by_period: bool = False,
 ) -> list[dict]:
     sql = (
         "SELECT s.*, a.name AS agent_name, a.username AS agent_username, a.role AS agent_role, "
         "(SELECT COUNT(*) FROM agent_settlement_proofs p WHERE p.settlement_id = s.id) "
         "AS proof_count "
         "FROM agent_settlements s JOIN agents a ON a.id = s.agent_id "
-        "WHERE (NOT (s.period_to < ? OR s.period_from > ?) "
-        "       OR (s.settled_on >= ? AND s.settled_on <= ?)) "
     )
-    params: list = [day_from, day_to, day_from, day_to]
+    if by_period:
+        sql += "WHERE NOT (s.period_to < ? OR s.period_from > ?) "
+        params: list = [day_from, day_to]
+    else:
+        sql += (
+            "WHERE (NOT (s.period_to < ? OR s.period_from > ?) "
+            "       OR (s.settled_on >= ? AND s.settled_on <= ?)) "
+        )
+        params = [day_from, day_to, day_from, day_to]
     if agent_id:
         sql += "AND s.agent_id = ? "
         params.append(int(agent_id))
@@ -1014,9 +1120,12 @@ def handover_statement(
     day_from: str,
     day_to: str,
     agent_id: int | None = None,
+    by_period: bool = False,
 ) -> dict:
-    """UPI + cash handovers in the date range, as a statement."""
-    reports = list_reports(conn, day_from=day_from, day_to=day_to, agent_id=agent_id)
+    """UPI + cash handovers for collection reports in this period."""
+    reports = list_reports(
+        conn, day_from=day_from, day_to=day_to, agent_id=agent_id, by_period=by_period
+    )
     rows: list[dict] = []
     by_to: dict[str, int] = {}
     cash_paise = 0

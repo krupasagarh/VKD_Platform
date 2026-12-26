@@ -1,7 +1,7 @@
 {% extends "v2/base.html" %}
 {% from "v2/_unpaid_renewal_card.html" import unpaid_renewal_card %}
 {% set active = "unpaid" %}
-{% block title %}Unpaid renewals · VK Digital{% endblock %}
+{% block title %}Unpaid renewals · {{ brand_name() }}{% endblock %}
 
 {% block header %}
 <header class="v2-header">
@@ -38,7 +38,7 @@
 </div>
 
 {% if not fixed_provider %}
-<div class="v2-chips">
+<div class="v2-chips" data-filter-label="Service">
   <a href="/v2/unpaid-renewals?period={{ period }}" class="v2-chip {% if not provider %}on{% endif %}">All services</a>
   {% for p in providers %}
   <a href="/v2/unpaid-renewals?period={{ period }}&provider={{ p }}"

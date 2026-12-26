@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% from "_feature_folds.html" import feature_folds %}
+{% set active = "settings" %}
+{% block title %}New operator · {{ brand_name() }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>New operator platform</h1>
+    <div class="subtle">
+      Create a separate copy for another LCO. It uses that network’s name, logo, and chosen providers.
+      The copy is ready for this laptop and for a phone on the same Wi-Fi.
+      VK Digital customers, portal logins, payment details, and this live site stay separate.
+    </div>
+  </div>
+</div>
+
+{% include "_settings_tabs.html" %}
+
+{% if error %}<div class="flash flash-err">{{ error }}</div>{% endif %}
+
+<form method="post" action="/settings/operators" class="card" enctype="multipart/form-data">
+  <div class="card-head"><h2>LCO details</h2></div>
+  <div class="form-grid">
+    <div class="field">
+      <label for="network_name">Network name</label>
+      <input id="network_name" name="network_name" required maxlength="80">
+    </div>
+    <div class="field">
+      <label for="owner_name">Owner name</label>
+      <input id="owner_name" name="owner_name" required maxlength="80">
+    </div>
+    <div class="field">
+      <label for="phone">Phone number</label>
+      <input id="phone" name="phone" required inputmode="numeric" maxlength="15">
+    </div>
+    <div class="field">
+      <label for="place">Town / area <span class="subtle">optional</span></label>
+      <input id="place" name="place" maxlength="80">
+    </div>
+    <div class="field">
+      <label for="logo">Network logo <span class="subtle">optional — a logo is drawn if blank</span></label>
+      <input id="logo" name="logo" type="file" accept="image/*">
+    </div>
+  </div>
+  <details class="fold-list" data-fold-count data-fold-name="provider">
+    <summary>
+      <span>Providers</span>
+      <span class="fold-meta" data-fold-count-label></span>
+    </summary>
+    <div class="fold-body">
+      <div class="provider-modules">
+        {% for module in modules %}
+        <label class="provider-module">
+          <input type="checkbox" name="provider" value="{{ module.key }}" {% if module.key == 'gtpl' %}checked{% endif %}>
+          <span>
+            <strong>{{ module.label }}</strong>
+            <span class="subtle">{{ module.summary }}</span>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+  </details>
+  {{ feature_folds(feature_groups, feature_keys) }}
+  <p class="subtle" style="margin-top:10px">Leave a feature off now and turn it on later from this list, or from that copy’s Settings → Features.</p>
+  <div style="margin-top:14px">
+    <button class="btn btn-primary" type="submit">Create and start</button>
+  </div>
+</form>
+
+{% if operators %}
+<div class="card" style="margin-top:16px">
+  <div class="card-head"><h2>Operator platforms on this laptop</h2></div>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Network</th>
+        <th>Providers</th>
+        <th>Features</th>
+        <th>This laptop</th>
+        <th>Phone</th>
+        <th>Login</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in operators %}
+      <tr>
+        <td>
+          <strong>{{ item.network_name }}</strong>
+          <div class="subtle">{{ item.owner_name }} · {{ item.phone }}</div>
+        </td>
+        <td>
+          <details class="fold-list fold-list-compact">
+            <summary>
+              <span>{{ item.providers|length }} providers</span>
+            </summary>
+            <div class="fold-body">
+              {% for key in item.providers %}
+              <div>{{ key }}</div>
+              {% endfor %}
+            </div>
+          </details>
+        </td>
+        <td>
+          <form method="post" action="/settings/operators/{{ item.slug }}/features">
+            {{ feature_folds(feature_groups, item.features or feature_keys) }}
+            <button class="btn btn-small btn-primary" type="submit" style="margin-top:8px">Save features</button>
+          </form>
+        </td>
+        <td>
+          {% if item.running %}
+          <a href="{{ item.url }}" target="_blank" rel="noopener">{{ item.url }}</a>
+          <div class="subtle">Running</div>
+          {% else %}
+          <span class="mono">{{ item.url }}</span>
+          <div class="subtle">Stopped</div>
+          {% endif %}
+        </td>
+        <td>
+          {% if item.phone_url %}
+          <span class="mono">{{ item.phone_url }}</span>
+          {% else %}
+          <span class="subtle">Wi-Fi address not found</span>
+          {% endif %}
+        </td>
+        <td>
+          <div class="mono">{{ item.username }}</div>
+          <details class="fold-list fold-list-compact">
+            <summary>Show login</summary>
+            <div class="fold-body mono">{{ item.password }}</div>
+          </details>
+        </td>
+        <td>
+          {% if item.running %}
+          <form method="post" action="/settings/operators/{{ item.slug }}/stop">
+            <button class="btn btn-small" type="submit">Stop</button>
+          </form>
+          {% else %}
+          <form method="post" action="/settings/operators/{{ item.slug }}/start">
+            <button class="btn btn-small btn-primary" type="submit">Start</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="subtle">Each copy starts in simulate mode. The LCO’s own GTPL, Railtel, or ANT login is entered later on that copy’s Providers page. Folder can be moved later with the same database and logo.</p>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script src="/static/fold_count.js?v=1"></script>
+{% endblock %}
